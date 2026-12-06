@@ -20,6 +20,9 @@ export interface ReceptionResult {
     failedPackets?: number;
     correctedBytes?: number;
     tmccFrames: number;
+    tmccCandidates: number;
+    tmccParityFailures: number;
+    tmccInvalidFields: number;
     error?: string;
     parameters?: { rateIndex: number; interleave: number };
   };

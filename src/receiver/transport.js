@@ -13,7 +13,8 @@ function field(bits, start, n) {
 export function decodeTMCC(carriers) {
   const symbols = carriers.length / (432 * 2),
     bits = new Uint8Array(symbols),
-    frames = [];
+    frames = [],
+    diagnostics = { candidates: 0, parityFailures: 0, invalidFields: 0 };
   for (let j = 1; j < symbols; j++) {
     let vote = 0;
     for (const k of TMCC) {
@@ -26,6 +27,7 @@ export function decodeTMCC(carriers) {
   for (let start = 1; start + 204 <= symbols; start++) {
     const sync = field(bits, start + 1, 16);
     if (sync !== 0x35ee && sync !== 0xca11) continue;
+    diagnostics.candidates++;
     const frame = bits.subarray(start, start + 204);
     let valid = true;
     for (let j = 0; j < 82 && valid; j++) {
@@ -33,7 +35,19 @@ export function decodeTMCC(carriers) {
       for (let i = 0; i < 192; i++) if (i + j >= 89) s ^= frame[i + j - 89 + 20] * TMCC_H[i];
       if (s) valid = false;
     }
-    if (!valid) continue;
+    if (!valid) {
+      diagnostics.parityFailures++;
+      continue;
+    }
+    // STD-B31 3.15.2/3.15.5: system identification 2-3 and segment types other than
+    // coherent (000) or differential (111) are undefined. The parity check above starts
+    // at B20, so the segment type is otherwise unprotected.
+    const systemId = field(frame, 20, 2),
+      segmentType = field(frame, 17, 3);
+    if (systemId > 1 || (segmentType !== 0 && segmentType !== 7)) {
+      diagnostics.invalidFields++;
+      continue;
+    }
     const modulation = field(frame, 28, 3),
       rateIndex = field(frame, 31, 3),
       interleaveIndex = field(frame, 34, 3),
@@ -41,6 +55,8 @@ export function decodeTMCC(carriers) {
     frames.push({
       start,
       sync,
+      systemId,
+      segmentType,
       modulation,
       rateIndex,
       interleave: [0, 1, 2, 4][interleaveIndex],
@@ -48,7 +64,7 @@ export function decodeTMCC(carriers) {
       partial: !!frame[27],
     });
   }
-  return { frames, bits };
+  return { frames, bits, diagnostics };
 }
 export function deinterleave(carriers, firstSpPhase, depth) {
   const symbols = carriers.length / 864,
@@ -180,8 +196,26 @@ export function decodePackets(alignment, rateIndex) {
 export function decodeTransport(carriers, metrics, progress = () => {}) {
   const tmcc = decodeTMCC(carriers);
   const frame = tmcc.frames[0];
-  const info = { tmccFrames: tmcc.frames.length, parameters: frame || null };
+  const info = {
+    tmccFrames: tmcc.frames.length,
+    tmccCandidates: tmcc.diagnostics.candidates,
+    tmccParityFailures: tmcc.diagnostics.parityFailures,
+    tmccInvalidFields: tmcc.diagnostics.invalidFields,
+    parameters: frame || null,
+  };
   if (!frame) return { ...info, bytes: new Uint8Array(), error: 'No parity-validated TMCC frame' };
+  if (frame.systemId !== 0)
+    return {
+      ...info,
+      bytes: new Uint8Array(),
+      error: 'Unsupported broadcast: TMCC identifies a non-television system',
+    };
+  if (frame.segmentType !== 0)
+    return {
+      ...info,
+      bytes: new Uint8Array(),
+      error: 'Unsupported broadcast: differential modulation segment',
+    };
   if (
     frame.modulation !== 1 ||
     frame.segments !== 1 ||

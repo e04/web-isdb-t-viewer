@@ -118,6 +118,9 @@ function App() {
     ['RS packets', transport?.validPackets?.toLocaleString() ?? '—'],
     ['RS failures', transport?.failedPackets?.toLocaleString() ?? '—'],
     ['TMCC frames', transport?.tmccFrames?.toLocaleString() ?? '—'],
+    ['TMCC sync candidates', transport?.tmccCandidates?.toLocaleString() ?? '—'],
+    ['TMCC parity failures', transport?.tmccParityFailures?.toLocaleString() ?? '—'],
+    ['TMCC invalid fields', transport?.tmccInvalidFields?.toLocaleString() ?? '—'],
     [
       'Code rate',
       transport?.parameters
