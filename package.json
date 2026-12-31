@@ -12,7 +12,10 @@
     "lint:fix": "oxlint --fix",
     "preview": "vite preview --host 127.0.0.1",
     "test": "node --test tests/*.test.js",
-    "postinstall": "node scripts/patch-mpegts.mjs"
+    "postinstall": "node scripts/patch-mpegts.mjs",
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "benchmark:stream": "node scripts/benchmark-stream.mjs",
+    "benchmark:ofdm": "node scripts/benchmark-stream.mjs --ofdm"
   },
   "dependencies": {
     "@fontsource/roboto-mono": "^5.2.8",

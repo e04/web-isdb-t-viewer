@@ -1,7 +1,10 @@
+import { pmtPackets } from './ts-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LiveTransport, TransportJoiner } from '../src/media/live-transport.js';
-import { crc32Mpeg, makePAT, ProgramAssociation } from '../src/media/program-association.js';
+import { TransportJoiner } from '../src/transport/joiner.js';
+import { TransportPipeline } from '../src/transport/pipeline.js';
+import { LiveTransport } from '../src/media/live-transport.js';
+import { crc32Mpeg, makePAT, ProgramAssociation } from '../src/transport/program-association.js';
 const packets = (from, count) => {
   const bytes = new Uint8Array(count * 188);
   for (let i = 0; i < count; i++) {
@@ -60,45 +63,6 @@ test('MPEG CRC matches its published check value and generated PAT verifies', ()
   assert.equal(packet[13], 0);
   assert.equal(packet[14], 42);
 });
-function pmtPackets(descriptors = 0) {
-  const length = 18 + descriptors;
-  const pmt = Uint8Array.from([
-    2,
-    0xb0 | (length >>> 8),
-    length & 255,
-    0,
-    42,
-    0xc1,
-    0,
-    0,
-    0xe1,
-    1,
-    0xf0,
-    0,
-    0x1b,
-    0xe1,
-    1,
-    0xf0 | (descriptors >>> 8),
-    descriptors & 255,
-    ...Array.from({ length: descriptors }, () => 0),
-  ]);
-  const section = new Uint8Array(pmt.length + 4);
-  section.set(pmt);
-  new DataView(section.buffer).setUint32(pmt.length, crc32Mpeg(pmt));
-  const out = [];
-  let pos = 0;
-  while (pos < section.length) {
-    const packet = new Uint8Array(188).fill(255),
-      first = pos === 0,
-      offset = first ? 5 : 4;
-    packet.set([0x47, first ? 0x5f : 0x1f, 0xc8, 0x10 | out.length]);
-    if (first) packet[4] = 0;
-    packet.set(section.subarray(pos, pos + 188 - offset), offset);
-    pos += 188 - offset;
-    out.push(packet);
-  }
-  return out;
-}
 test('one-seg PMT without PAT becomes discoverable to a generic demuxer', () => {
   const association = new ProgramAssociation(),
     pmt = pmtPackets()[0];
@@ -122,4 +86,34 @@ test('corrupt PMT is rejected rather than inventing a service', () => {
   pmt[10] ^= 4;
   assert.equal(association.push(pmt).length, 0);
   assert.equal(association.program, null);
+});
+
+test('overflow refuses the incoming bytes without retaining them', () => {
+  const stream = new LiveTransport();
+  assert.equal(stream.write(new Uint8Array(2 * 1024 * 1024)), true);
+  assert.equal(stream.write(new Uint8Array(188)), false);
+  assert.equal(stream.size, 2 * 1024 * 1024);
+  assert.equal(stream.queue.length, 1);
+});
+
+test('discontinuity discards partial PMT sections and accepts a fresh PMT', () => {
+  const pipeline = new TransportPipeline();
+  const [start, end] = pmtPackets(200);
+  assert.equal(pipeline.push(start).playable.length, 0);
+  const gap = pipeline.push(end);
+  assert.equal(gap.discontinuity, true);
+  assert.equal(gap.playable.length, 0);
+  const result = pipeline.push(pmtPackets()[0]);
+  assert.equal(result.programInformation.serviceId, 42);
+  assert.equal(result.playable.length, 376);
+});
+
+test('tail burst loss trims already-delivered overlap while signaling discontinuity', () => {
+  const joiner = new TransportJoiner();
+  joiner.push(packets(0, 100));
+  // Overlap matches 50..59, then 40 tail packets (60..99) were lost in the new window.
+  const next = joiner.push(Buffer.concat([packets(50, 10), packets(100, 20)]));
+  assert.equal(next.discontinuity, true);
+  assert.equal(next.overlap, 10);
+  assert.deepEqual(new Uint8Array(next.bytes), packets(100, 20));
 });

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Paper, Stack, Text } from '@mantine/core';
-import type { ProgramEvent, ProgramInformation as Information } from '../receiver/receiver.js';
+import type { ProgramEvent, ProgramInformation as Information } from '../receiver/types';
 
 const dateTime = new Intl.DateTimeFormat('ja-JP', {
   timeZone: 'Asia/Tokyo',

@@ -64,14 +64,39 @@ export function attachLivePlayer(
     disposed = false;
   const begin = () => {
     if (started || disposed || failed || !video.buffered.length) return;
-    const start = video.buffered.start(0),
-      end = video.buffered.end(0);
-    // Absorb the rolling decoder's cadence without restarting playback every window.
-    if (end - start < 4) return;
+    // Find any contiguous 4-second range so an early reception dropout cannot
+    // prevent startup once a later clean segment is buffered.
+    let start = -1;
+    for (let i = 0; i < video.buffered.length; i++) {
+      const rangeStart = video.buffered.start(i),
+        rangeEnd = video.buffered.end(i);
+      if (rangeEnd - rangeStart >= 4) {
+        start = rangeStart;
+        break;
+      }
+    }
+    if (start < 0) return;
     started = true;
     // The user may already have pressed play; never replay consumed frames.
     if (video.currentTime < start) video.currentTime = start;
     void player.play()?.catch(() => report('Press play to continue'));
+  };
+  const recoverGap = () => {
+    if (!started || disposed || failed || video.paused || !video.buffered.length) return;
+    const now = video.currentTime;
+    const firstStart = video.buffered.start(0);
+    if (now < firstStart - 0.1) {
+      video.currentTime = firstStart;
+      return;
+    }
+    for (let i = 0; i + 1 < video.buffered.length; i++) {
+      const rangeEnd = video.buffered.end(i),
+        nextStart = video.buffered.start(i + 1);
+      if (now >= rangeEnd - 0.3 && now < nextStart) {
+        video.currentTime = nextStart;
+        return;
+      }
+    }
   };
   const fail = (message: string) => {
     if (failed || disposed) return;
@@ -91,6 +116,10 @@ export function attachLivePlayer(
   video.addEventListener('error', mediaError);
   video.addEventListener('progress', begin);
   video.addEventListener('canplay', begin);
+  video.addEventListener('waiting', recoverGap);
+  video.addEventListener('stalled', recoverGap);
+  video.addEventListener('timeupdate', recoverGap);
+  video.addEventListener('progress', recoverGap);
   player.attachMediaElement(video);
   player.load();
   return () => {
@@ -98,6 +127,10 @@ export function attachLivePlayer(
     video.removeEventListener('error', mediaError);
     video.removeEventListener('progress', begin);
     video.removeEventListener('canplay', begin);
+    video.removeEventListener('waiting', recoverGap);
+    video.removeEventListener('stalled', recoverGap);
+    video.removeEventListener('timeupdate', recoverGap);
+    video.removeEventListener('progress', recoverGap);
     player.pause();
     player.unload();
     player.detachMediaElement();

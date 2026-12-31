@@ -166,3 +166,29 @@ test('synchronous demux exceptions use the same recovery path', async () => {
   assert.deepEqual(f.failures, ['damaged PES']);
   f.dispose();
 });
+test('startup succeeds on a later contiguous range after an early dropout', () => {
+  const f = fixture();
+  f.video.buffered = { length: 2, start: (i) => (i ? 5 : 1), end: (i) => (i ? 10 : 2) };
+  f.video.dispatchEvent(new Event('progress'));
+  assert.equal(f.plays, 1);
+  assert.equal(f.video.currentTime, 5);
+  f.dispose();
+});
+test('playback jumps across reception gaps when waiting and respects user pause', () => {
+  const f = fixture();
+  f.video.buffered = { length: 1, start: () => 1, end: () => 6 };
+  f.video.dispatchEvent(new Event('progress'));
+  assert.equal(f.plays, 1);
+  f.video.buffered = { length: 2, start: (i) => (i ? 18 : 1), end: (i) => (i ? 24 : 15) };
+  f.video.currentTime = 14.9;
+  f.video.paused = true;
+  f.video.dispatchEvent(new Event('waiting'));
+  assert.equal(f.video.currentTime, 14.9);
+  f.video.paused = false;
+  f.video.dispatchEvent(new Event('waiting'));
+  assert.equal(f.video.currentTime, 18);
+  f.video.buffered = { length: 1, start: () => 20, end: () => 26 };
+  f.video.dispatchEvent(new Event('stalled'));
+  assert.equal(f.video.currentTime, 20);
+  f.dispose();
+});

@@ -1,22 +1,48 @@
-import { analyzeIQ } from './dsp.js';
-import { decodeTransport } from './transport.js';
-self.onmessage = ({ data }) => {
+import { runDecoder } from '../decoder/pipeline.js';
+
+import { loadDecoder } from '../decoder/wasm.js';
+
+let ready, previous;
+self.onmessage = async ({ data }) => {
+  const startedAt = performance.timeOrigin + performance.now();
+  const { sessionId, jobId, firstSample, options, buffer } = data;
+  const send = (message, transfers = []) =>
+    self.postMessage({ sessionId, jobId, firstSample, ...message }, transfers);
   try {
-    const progress = (stage) => self.postMessage({ stage });
-    const result = analyzeIQ(new Uint8Array(data.buffer), data.options, progress);
-    if (data.options?.decode)
-      result.transport = decodeTransport(result.carriers, result.metrics, progress);
-    delete result.carriers;
+    const decoder = await (ready ??= loadDecoder());
+    options.resume = !!(
+      options.decode &&
+      previous &&
+      previous.sessionId === sessionId &&
+      previous.end === firstSample &&
+      previous.rate === options.sampleRate &&
+      previous.offset === options.offset
+    );
+    const result = runDecoder(decoder, new Uint8Array(buffer), options, (stage) =>
+      send({ type: 'progress', stage }),
+    );
+    previous = options.decode
+      ? {
+          sessionId,
+          end: firstSample + buffer.byteLength / 2,
+          rate: options.sampleRate,
+          offset: options.offset,
+        }
+      : null;
     const transfers = [
-      result.spectrum.x.buffer,
-      result.spectrum.y.buffer,
-      result.correlation.buffer,
-      result.raw.buffer,
-      result.points.buffer,
+      result.spectrum.x,
+      result.spectrum.y,
+      result.correlation,
+      result.raw,
+      result.points,
     ];
-    if (result.transport) transfers.push(result.transport.bytes.buffer);
-    self.postMessage({ result }, transfers);
+    if (result.transport) transfers.push(result.transport.bytes);
+    send(
+      { startedAt, type: options.decode ? 'decoded' : 'monitored', result },
+      transfers.map((view) => view.buffer),
+    );
   } catch (error) {
-    self.postMessage({ error: error.message });
+    previous = null;
+    send({ type: 'failure', error: error instanceof Error ? error.message : String(error) });
   }
 };

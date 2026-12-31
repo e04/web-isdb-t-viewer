@@ -35,6 +35,9 @@ export class ProgramAssociation {
     this.program = null;
     this.continuity = 0;
   }
+  resetFragments() {
+    this.sections.clear();
+  }
   push(bytes) {
     for (let at = 0; at + 188 <= bytes.length; at += 188) {
       const packet = bytes.subarray(at, at + 188);

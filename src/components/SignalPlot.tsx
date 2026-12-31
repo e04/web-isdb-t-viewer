@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { Box } from '@mantine/core';
-import type { ReceptionResult } from '../receiver/receiver.js';
+import type { ReceptionResult } from '../receiver/types';
 
 export function SignalPlot({
   result,

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>One-Seg IQ replay</title>
+  </head>
+  <body>
+    <h1>One-Seg IQ replay</h1>
+    <p>
+      Local CU8 recording, 2.048 MS/s, +400 kHz, at least three seconds. Without a file, use the
+      synthetic source selected below.
+    </p>
+    <input id="file" type="file" accept=".cu8" />
+    <label
+      >Synthetic source
+      <select id="source">
+        <option value="noise">Noise</option>
+        <option value="qpsk">QPSK with numbered TS packets (no video)</option>
+      </select></label
+    >
+    <button id="start">Replay in real time</button>
+    <button id="stop" disabled>Stop</button>
+    <p id="status">Idle</p>
+    <video controls muted width="480"></video>
+    <pre id="results"></pre>
+    <script type="module" src="./replay.js"></script>
+  </body>
+</html>

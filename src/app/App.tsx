@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import {
   Alert,
   Box,
@@ -12,103 +12,43 @@ import {
   Stack,
   Text,
 } from '@mantine/core';
-import { Receiver, initialState } from '../receiver/receiver.js';
-import { channels } from '../receiver/channels.js';
+import { useReceiver } from './useReceiver';
 import { SignalPlot } from '../components/SignalPlot';
 import { ProgramInformation } from '../components/ProgramInformation';
 import { VideoPlayer } from '../components/VideoPlayer';
-import type { LiveTransport } from '../media/live-transport.js';
-
-const channelOptions = channels.map(({ channel, center }) => ({
-  value: String(channel),
-  label: `CH ${channel} · ${(center / 1e6).toFixed(3)} MHz`,
-}));
-const gains = [
-  0, 0.9, 1.4, 2.7, 3.7, 7.7, 8.7, 12.5, 14.4, 15.7, 16.6, 19.7, 20.7, 22.9, 25.4, 28, 29.7, 32.8,
-  33.8, 36.4, 37.2, 38.6, 40.2, 42.1, 43.4, 43.9, 44.5, 48, 49.6,
-];
-const gainOptions = [
-  { value: 'auto', label: 'Auto' },
-  ...gains.map((gain) => ({ value: String(gain), label: `${gain.toFixed(1)} dB` })),
-];
 const format = (value: number | null | undefined, unit = '', decimals = 1) =>
   value != null && Number.isFinite(value) ? `${value.toFixed(decimals)}${unit}` : '—';
-function preference(key: string, fallback: string, choices: { value: string }[]) {
-  try {
-    const value = localStorage.getItem(key);
-    return choices.some((choice) => choice.value === value) ? value! : fallback;
-  } catch {
-    return fallback;
-  }
-}
 function App() {
-  const [state, setState] = useState(initialState);
-  const [receiver] = useState(() => new Receiver(setState));
-  const [channel, setChannel] = useState(() => preference('isdb-channel', '27', channelOptions));
-  const [gain, setGain] = useState(() => preference('isdb-gain', '20.7', gainOptions));
+  const {
+    state,
+    channel,
+    gain,
+    channelOptions,
+    gainOptions,
+    supported,
+    reportPlaybackError,
+    recoverPlayback,
+    connect,
+    stop,
+    changeChannel,
+    changeGain,
+  } = useReceiver();
   const logs = useRef<HTMLPreElement>(null);
   const followLogs = useRef(true);
-  const receptionRequested = useRef(false);
-  const configurationVersion = useRef(0);
-  const configurationQueue = useRef<Promise<void>>(Promise.resolve());
-  const selectedConfiguration = useRef({ channel, gain });
-  const supported = window.isSecureContext && 'usb' in navigator;
-  const reportPlaybackError = useCallback(
-    (message: string) => receiver.logError(message),
-    [receiver],
-  );
-  const recoverPlayback = useCallback(
-    (stream: LiveTransport, message: string) => receiver.recoverPlayback(stream, message),
-    [receiver],
-  );
-  useEffect(() => {
-    const instance = receiver;
-    const unload = () => {
-      void instance.stop();
-    };
-    window.addEventListener('pagehide', unload);
-    return () => {
-      window.removeEventListener('pagehide', unload);
-      void instance.stop();
-    };
-  }, [receiver]);
-  useEffect(() => {
-    try {
-      localStorage.setItem('isdb-channel', channel);
-      localStorage.setItem('isdb-gain', gain);
-    } catch {
-      /* Private browsing may disallow storage. */
-    }
-  }, [channel, gain]);
   useEffect(() => {
     if (logs.current && followLogs.current) logs.current.scrollTop = logs.current.scrollHeight;
   }, [state.logs]);
   const actionDisabled = state.busy || state.running;
   const metrics = state.result?.metrics,
-    transport = state.result?.transport;
-  const queueReception = (restart: boolean) => {
-    receptionRequested.current = true;
-    const version = ++configurationVersion.current;
-    configurationQueue.current = configurationQueue.current.then(async () => {
-      if (!receptionRequested.current || version !== configurationVersion.current) return;
-      if (restart) await receiver.stop();
-      if (!receptionRequested.current || version !== configurationVersion.current) return;
-      const { channel: nextChannel, gain: nextGain } = selectedConfiguration.current;
-      const nextGainValue = nextGain === 'auto' ? null : Number(nextGain);
-      await receiver.connect(nextGainValue);
-      if (!receptionRequested.current || version !== configurationVersion.current) {
-        await receiver.stop();
-        return;
-      }
-      void receiver.start(Number(nextChannel), nextGainValue);
-    });
-  };
+    transport = state.transport;
   const entries = [
     ['Decode time', format(state.decodeMs / 1000, ' s', 2)],
     ['Dropped windows', String(state.dropped)],
     ['Playback recoveries', String(state.recoveries)],
     ['MER', format(metrics?.merDb, ' dB')],
     ['EVM', format(metrics?.evmPercent, '%')],
+    ['Active gain', format(state.activeGain, ' dB')],
+    ['Clock drift', format(metrics?.clockPpm, ' ppm')],
     ['Carrier offset', format(metrics?.totalCfoHz, ' Hz')],
     ['ADC clipping', format(metrics?.clippedPercent, '%', 3)],
     ['CP correlation', format(metrics?.cpCorrelation, '', 3)],
@@ -117,6 +57,17 @@ function App() {
     ['Symbols', metrics?.symbols.toLocaleString() || '—'],
     ['RS packets', transport?.validPackets?.toLocaleString() ?? '—'],
     ['RS failures', transport?.failedPackets?.toLocaleString() ?? '—'],
+    [
+      'TMCC source',
+      transport?.tmccCached
+        ? 'Cached'
+        : transport?.tmccCombined
+          ? 'Combined'
+          : transport?.tmccFrames
+            ? 'Live'
+            : '—',
+    ],
+    ['TMCC corrected frames', transport?.tmccCorrected?.toLocaleString() ?? '—'],
     ['TMCC frames', transport?.tmccFrames?.toLocaleString() ?? '—'],
     ['TMCC sync candidates', transport?.tmccCandidates?.toLocaleString() ?? '—'],
     ['TMCC parity failures', transport?.tmccParityFailures?.toLocaleString() ?? '—'],
@@ -141,15 +92,7 @@ function App() {
               labelProps={{ mb: 'xs' }}
               data={channelOptions}
               value={channel}
-              onChange={(value) => {
-                if (!value) return;
-                selectedConfiguration.current = {
-                  ...selectedConfiguration.current,
-                  channel: value,
-                };
-                setChannel(value);
-                if (receptionRequested.current) queueReception(true);
-              }}
+              onChange={changeChannel}
               searchable
               allowDeselect={false}
               flex={1}
@@ -160,21 +103,21 @@ function App() {
               labelProps={{ mb: 'xs' }}
               data={gainOptions}
               value={gain}
-              onChange={(value) => {
-                if (!value) return;
-                selectedConfiguration.current = { ...selectedConfiguration.current, gain: value };
-                setGain(value);
-                if (receptionRequested.current) queueReception(true);
-              }}
+              onChange={changeGain}
               allowDeselect={false}
               w={140}
             />
+            {state.connected && (
+              <Button color="dark" variant="white" onClick={stop}>
+                Disconnect
+              </Button>
+            )}
             {!state.connected && (
               <Button
                 color="dark"
                 variant="white"
                 disabled={!supported || actionDisabled}
-                onClick={() => queueReception(false)}
+                onClick={connect}
                 loading={state.busy && state.status === 'Connecting'}
               >
                 Connect RTL-SDR
@@ -182,6 +125,11 @@ function App() {
             )}
           </Group>
         </Paper>
+        {state.playbackError && (
+          <Alert color="red" title="Playback stopped">
+            {state.playbackError}
+          </Alert>
+        )}
         <Grid gutter="md">
           <Grid.Col span={{ base: 12, md: 8 }}>
             <Stack gap="md">
@@ -228,7 +176,7 @@ function App() {
             </Stack>
           </Grid.Col>
           <Grid.Col span={{ base: 12, md: 4 }}>
-            <SimpleGrid cols={{ base: 1, xs: 2, md: 1 }} spacing="md" h="100%">
+            <SimpleGrid cols={{ base: 1, xs: 2, md: 1 }} spacing="md">
               <Paper
                 withBorder
                 style={{ overflow: 'hidden', display: 'flex', flexDirection: 'column' }}

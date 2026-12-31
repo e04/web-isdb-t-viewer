@@ -4,6 +4,7 @@ export interface ReceptionResult {
   spectrum: { x: Float32Array; y: Float32Array };
   metrics: {
     locked: boolean;
+    clockPpm: number | null;
     clearQpsk: boolean;
     cpCorrelation: number;
     pilotCoherence: number;
@@ -14,18 +15,23 @@ export interface ReceptionResult {
     symbols: number;
     guardRatio: string;
   };
-  transport?: {
-    bytes: Uint8Array;
-    validPackets?: number;
-    failedPackets?: number;
-    correctedBytes?: number;
-    tmccFrames: number;
-    tmccCandidates: number;
-    tmccParityFailures: number;
-    tmccInvalidFields: number;
-    error?: string;
-    parameters?: { rateIndex: number; interleave: number };
-  };
+  firstSample: number;
+}
+export interface TransportStats {
+  firstSample: number;
+  timings: Record<string, number>;
+  validPackets?: number;
+  failedPackets?: number;
+  correctedBytes?: number;
+  tmccFrames: number;
+  tmccCorrected: number;
+  tmccCombined: boolean;
+  tmccCached: boolean;
+  tmccCandidates: number;
+  tmccParityFailures: number;
+  tmccInvalidFields: number;
+  error?: string;
+  parameters?: { rateIndex: number; interleave?: number } | null;
 }
 export interface ProgramEvent {
   id: number;
@@ -40,7 +46,13 @@ export interface ProgramInformation {
   current: ProgramEvent | null;
   next: ProgramEvent | null;
 }
+export type Phase = 'Disconnected' | 'Connecting' | 'Ready' | 'Tuning' | 'Receiving' | 'Stopping';
+export interface Configuration {
+  channel: number;
+  gain: number | 'adaptive' | 'auto';
+}
 export interface ReceiverState {
+  phase: Phase;
   programInformation: ProgramInformation | null;
   status: string;
   connected: boolean;
@@ -49,20 +61,15 @@ export interface ReceiverState {
   error: string;
   logs: string[];
   result: ReceptionResult | null;
+  transport: TransportStats | null;
+  playbackError: string;
+  workerStartupMs: number;
+  waitMs: number;
   stream: LiveTransport | null;
   dropped: number;
   latency: number;
   progress: number;
   recoveries: number;
   decodeMs: number;
-}
-export const initialState: ReceiverState;
-export class Receiver {
-  constructor(update: (state: ReceiverState) => void);
-  connect(gain: number | null): Promise<void>;
-  stop(): Promise<void>;
-  start(channel: number, gain: number | null): Promise<void>;
-  emit(patch: Partial<ReceiverState>): void;
-  logError(message: string): void;
-  recoverPlayback(stream: LiveTransport, message: string): void;
+  activeGain: number | null;
 }
