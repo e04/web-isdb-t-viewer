@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ProgramInformation } from '../src/transport/program-information.js';
-import { crc32Mpeg } from '../src/transport/program-association.js';
+import { crc32Mpeg } from '../src/transport/psi.js';
 
 const sid = 0x401;
 const arib = (value) => [0x0e, 0x89, ...Buffer.from(value)];

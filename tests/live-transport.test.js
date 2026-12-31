@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { TransportJoiner } from '../src/transport/joiner.js';
 import { TransportPipeline } from '../src/transport/pipeline.js';
 import { LiveTransport } from '../src/media/live-transport.js';
-import { crc32Mpeg, makePAT, ProgramAssociation } from '../src/transport/program-association.js';
+import { crc32Mpeg, parsePmtSection, PsiSectionAssembler } from '../src/transport/psi.js';
 const packets = (from, count) => {
   const bytes = new Uint8Array(count * 188);
   for (let i = 0; i < count; i++) {
@@ -55,37 +55,35 @@ test('a late subscriber receives queued transport and closed sessions release it
   assert.equal(received.length, 2);
   assert.equal(source.queue.length, 0);
 });
-test('MPEG CRC matches its published check value and generated PAT verifies', () => {
+test('MPEG CRC matches its published check value', () => {
   assert.equal(crc32Mpeg(new TextEncoder().encode('123456789')), 0x0376e6e7);
-  const packet = makePAT(42, 0x1fc8, 17);
-  assert.equal(crc32Mpeg(packet.subarray(5, 21)), 0);
-  assert.equal(packet[3] & 15, 1);
-  assert.equal(packet[13], 0);
-  assert.equal(packet[14], 42);
 });
-test('one-seg PMT without PAT becomes discoverable to a generic demuxer', () => {
-  const association = new ProgramAssociation(),
+test('one-seg PMT is discovered without synthesizing a PAT or copying transport bytes', () => {
+  const pipeline = new TransportPipeline(),
     pmt = pmtPackets()[0];
-  const result = association.push(pmt);
-  assert.deepEqual(association.program, { pid: 0x1fc8, number: 42 });
-  assert.equal(result.length, 376);
-  assert.equal(result[1] & 31, 0);
-  assert.equal(result[2], 0);
-  assert.deepEqual(result.subarray(188), pmt);
+  const result = pipeline.push(pmt);
+  assert.deepEqual(pipeline.program, { pid: 0x1fc8, number: 42 });
+  assert.equal(result.servicePid, 0x1fc8);
+  assert.equal(result.playable.length, 188);
+  assert.deepEqual(result.playable, pmt);
 });
 test('PMT sections split over packets and writes are assembled before selection', () => {
-  const association = new ProgramAssociation(),
+  const assembler = new PsiSectionAssembler(),
     [first, second] = pmtPackets(200);
-  assert.equal(association.push(first).length, 0);
-  assert.equal(association.push(second).length, 376);
-  assert.equal(association.program.number, 42);
+  const parsed = [];
+  assembler.pushPacket(first, (_pid, section) => parsed.push(parsePmtSection(section)));
+  assert.equal(parsed.length, 0);
+  assembler.pushPacket(second, (_pid, section) => parsed.push(parsePmtSection(section)));
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].programNumber, 42);
+  assert.equal(parsed[0].videoPid, 0x101);
 });
 test('corrupt PMT is rejected rather than inventing a service', () => {
-  const association = new ProgramAssociation(),
+  const pipeline = new TransportPipeline(),
     pmt = pmtPackets()[0];
   pmt[10] ^= 4;
-  assert.equal(association.push(pmt).length, 0);
-  assert.equal(association.program, null);
+  assert.equal(pipeline.push(pmt).playable.length, 0);
+  assert.equal(pipeline.program, null);
 });
 
 test('overflow refuses the incoming bytes without retaining them', () => {
@@ -105,7 +103,7 @@ test('discontinuity discards partial PMT sections and accepts a fresh PMT', () =
   assert.equal(gap.playable.length, 0);
   const result = pipeline.push(pmtPackets()[0]);
   assert.equal(result.programInformation.serviceId, 42);
-  assert.equal(result.playable.length, 376);
+  assert.equal(result.playable.length, 188);
 });
 
 test('tail burst loss trims already-delivered overlap while signaling discontinuity', () => {

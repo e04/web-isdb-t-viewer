@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Receiver, initialState } from '../receiver/receiver.js';
-import type { LiveTransport } from '../media/live-transport.js';
 import type { Configuration } from '../receiver/types';
 import { channels } from '../receiver/channels.js';
 
@@ -38,10 +37,6 @@ export function useReceiver() {
     (message: string) => receiver.logError(message),
     [receiver],
   );
-  const recoverPlayback = useCallback(
-    (stream: LiveTransport, message: string) => receiver.recoverPlayback(stream, message),
-    [receiver],
-  );
   useEffect(() => {
     const instance = receiver;
     const unload = () => {
@@ -70,7 +65,6 @@ export function useReceiver() {
     gainOptions,
     supported,
     reportPlaybackError,
-    recoverPlayback,
     connect: () => void receiver.request({ channel: Number(channel), gain: parseGain(gain) }),
     stop: () => void receiver.stop(),
     changeChannel: (value: string | null) => {

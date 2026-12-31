@@ -56,38 +56,28 @@ test('decoder ignores stale progress, terminates on timeout and rejects cancella
   assert.equal(client.jobs.size, 0);
 });
 
-test('monitor and full windows follow the sample clock through transfers', () => {
+test('streaming windows follow the sample clock through transfers', () => {
   const windows = new WindowAssembler(2048000, 500);
   const block = new ArrayBuffer(65536);
-  const full = [],
-    short = [];
-  for (let i = 0; i < 374; i++) {
+  const captures = [];
+  for (let i = 0; i < 32; i++) {
     const capture = windows.push(block);
     if (capture) {
-      full.push([capture.firstSample, capture.capturedAt]);
+      captures.push([capture.firstSample, capture.capturedAt]);
       structuredClone(capture.bytes, { transfer: [capture.bytes.buffer] });
-    } else {
-      const monitor = windows.monitor();
-      if (monitor) short.push(monitor.firstSample);
     }
   }
-  assert.deepEqual(full, [
+  assert.deepEqual(captures, [
     [0, 500],
-    [187 * 32768, 3492],
+    [16 * 32768, 756],
   ]);
-  assert.deepEqual(
-    short.map((n) => n / 32768),
-    [32, 96, 219, 283],
-  );
 });
 
-test('adaptive gain failure disables adjustment while keeping monitor measurements', async () => {
-  const { Monitor } = await import('../src/receiver/runtime/monitor.js');
-  const measured = [],
-    disabled = [];
+test('adaptive gain failure disables adjustment cleanly', async () => {
+  const { GainAdjuster } = await import('../src/receiver/runtime/gain-adjuster.js');
+  const disabled = [];
   let attempts = 0;
-  const monitor = new Monitor(
-    { analyze: async () => ({ metrics: {} }) },
+  const adjuster = new GainAdjuster(
     { sampleRate: 2048000 },
     { observe: () => 14.4 },
     {
@@ -97,38 +87,36 @@ test('adaptive gain failure disables adjustment while keeping monitor measuremen
       },
     },
     {
-      measured: (_, first) => measured.push(first),
       disabled: (error) => disabled.push(error.message),
+      gain() {},
     },
     new AbortController().signal,
   );
-  for (const firstSample of [0, 32768]) await monitor.sample({ monitor: () => ({ firstSample }) });
-  assert.deepEqual(measured, [0, 32768]);
+  for (const firstSample of [0, 524288]) await adjuster.observe({}, firstSample, () => firstSample);
   assert.deepEqual(disabled, ['Gain unavailable']);
   assert.equal(attempts, 1);
 });
 
 test('in-flight gain adjustment cannot publish after stop', async () => {
-  const { Monitor } = await import('../src/receiver/runtime/monitor.js');
+  const { GainAdjuster } = await import('../src/receiver/runtime/gain-adjuster.js');
   const pending = Promise.withResolvers();
   const controller = new AbortController();
   let published = false;
-  const monitor = new Monitor(
-    { analyze: async () => ({ metrics: {} }) },
+  const adjuster = new GainAdjuster(
     { sampleRate: 2048000 },
     { observe: () => 14.4 },
     {
       setGain: () => pending.promise,
     },
     {
-      measured() {},
+      disabled() {},
       gain() {
         published = true;
       },
     },
     controller.signal,
   );
-  const running = monitor.sample({ monitor: () => ({ firstSample: 0 }) });
+  const running = adjuster.observe({}, 0, () => 524288);
   await Promise.resolve();
   controller.abort();
   pending.resolve();
@@ -136,7 +124,7 @@ test('in-flight gain adjustment cannot publish after stop', async () => {
   assert.equal(published, false);
 });
 
-test('decoder and monitor keep independent workers until failure or shutdown', async () => {
+test('worker client reuses a single decoder worker until failure or shutdown', async () => {
   const pool = [];
   const client = new WorkerClient(
     7,
@@ -144,11 +132,10 @@ test('decoder and monitor keep independent workers until failure or shutdown', a
     () => {
       const worker = {
         postMessage(request) {
-          const { jobId, sessionId, firstSample, options } = request;
-          const type = options.decode ? 'decoded' : 'monitored';
+          const { jobId, sessionId, firstSample } = request;
           queueMicrotask(() =>
             this.onmessage({
-              data: { jobId, sessionId, firstSample, type, startedAt: 0, result: {} },
+              data: { jobId, sessionId, firstSample, type: 'decoded', startedAt: 0, result: {} },
             }),
           );
         },
@@ -160,13 +147,33 @@ test('decoder and monitor keep independent workers until failure or shutdown', a
       return worker;
     },
   );
-  const run = (decode) => client.analyze({ bytes: new Uint8Array(2), firstSample: 0 }, { decode });
-  await Promise.all([run(true), run(false)]);
-  await Promise.all([run(true), run(false)]);
-  assert.equal(pool.length, 2);
+  await client.analyze({ bytes: new Uint8Array(2), firstSample: 0 }, { decode: true });
+  await client.analyze({ bytes: new Uint8Array(2), firstSample: 1 }, { decode: true });
+  assert.equal(pool.length, 1);
   assert.equal(client.jobs.size, 0);
-  assert.ok(pool.every((w) => !w.closed));
+  assert.equal(pool[0].closed, undefined);
   client.cancel();
-  assert.ok(pool.every((w) => w.closed));
-  assert.equal(client.workers.size, 0);
+  assert.equal(pool[0].closed, true);
+  assert.equal(client.worker, null);
+});
+
+test('gain settling starts at USB completion, including samples acquired during setGain', async () => {
+  const { GainAdjuster } = await import('../src/receiver/runtime/gain-adjuster.js');
+  let position = 1000,
+    changes = 0;
+  const adjuster = new GainAdjuster(
+    { sampleRate: 1000 },
+    { observe: () => 14.4 },
+    {
+      async setGain() {
+        changes++;
+        position += 150;
+      },
+    },
+    { gain() {}, disabled: assert.fail },
+    new AbortController().signal,
+  );
+  for (const start of [0, 1250, 1350]) await adjuster.observe({}, start, () => position);
+  assert.equal(changes, 2);
+  assert.equal(adjuster.settleUntil, 1500);
 });

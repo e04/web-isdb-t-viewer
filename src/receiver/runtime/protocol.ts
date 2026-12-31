@@ -21,6 +21,8 @@ interface JobId {
 }
 export interface JobRequest extends JobId {
   buffer: ArrayBuffer;
+  processTransport?: boolean;
+  transportPort?: MessagePort | null;
   options: JobOptions;
 }
 export interface Measurement extends Omit<ReceptionResult, 'firstSample'> {
@@ -30,6 +32,10 @@ export interface Measurement extends Omit<ReceptionResult, 'firstSample'> {
   timings: Record<string, number>;
 }
 export interface Decoded extends Measurement {
+  delivery?: import('../../media/live-transport.js').TransportMeta & {
+    direct: boolean;
+    programInformation: import('../types').ProgramInformation | null;
+  };
   transport: Omit<TransportStats, 'firstSample' | 'timings'> & { bytes: Uint8Array };
 }
 export type JobResponse = JobId &
@@ -67,5 +73,6 @@ export interface RuntimeOptions {
   signal: AbortSignal;
   sessionId: number;
   workerFactory?: () => Worker;
+  getStream?: () => import('../../media/live-transport.js').LiveTransport | null;
   events: RuntimeEvents;
 }

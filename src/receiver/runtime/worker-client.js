@@ -2,21 +2,31 @@
 const createWorker = () => new Worker(new URL('../worker.js', import.meta.url), { type: 'module' });
 
 export class WorkerClient {
-  /** @param {number} sessionId @param {(stage:string)=>void} onProgress */
-  constructor(sessionId, onProgress, factory = createWorker) {
+  /**
+   * @param {number} sessionId
+   * @param {(stage:string)=>void} onProgress
+   * @param {()=>Worker} [factory]
+   * @param {import('./protocol').RuntimeOptions['getStream']} [getStream]
+   */
+  constructor(sessionId, onProgress, factory = createWorker, getStream) {
     this.sessionId = sessionId;
     this.onProgress = onProgress;
     this.factory = factory;
+    this.getStream = getStream;
+    /** @type {import('../../media/live-transport.js').LiveTransport['connectPort']} */
+    this.connected = null;
     this.sequence = 0;
     /** @type {Set<()=>void>} */
     this.jobs = new Set();
-    /** @type {Map<boolean,Worker>} */
-    this.workers = new Map();
+    /** @type {Worker | null} */
+    this.worker = null;
   }
   cancel() {
     for (const cancel of this.jobs) cancel();
-    for (const worker of this.workers.values()) worker.terminate();
-    this.workers.clear();
+    if (this.worker) {
+      this.worker.terminate();
+      this.worker = null;
+    }
   }
   /**
    * @param {import('./protocol').Capture} capture
@@ -28,17 +38,15 @@ export class WorkerClient {
       sessionId = this.sessionId;
     return new Promise((resolve, reject) => {
       const started = performance.timeOrigin + performance.now();
-      // Only the scheduler and monitor can submit work, one job per lane.
-      const lane = options.decode;
-      const worker = this.workers.get(lane) ?? this.factory();
-      this.workers.set(lane, worker);
+      if (!this.worker) this.connected = null;
+      const worker = (this.worker ??= this.factory());
       /** @param {unknown} error @param {import('./protocol').Measurement} [result] */
       const finish = (error, result) => {
         if (!this.jobs.delete(cancel)) return;
         clearTimeout(timer);
         if (error) {
           worker.terminate();
-          this.workers.delete(lane);
+          if (this.worker === worker) this.worker = null;
         } else {
           worker.onmessage = null;
           worker.onerror = null;
@@ -72,7 +80,20 @@ export class WorkerClient {
       try {
         /** @type {import('./protocol').JobRequest} */
         const message = { sessionId, jobId, firstSample, buffer: bytes.buffer, options };
-        worker.postMessage(message, [bytes.buffer]);
+        const connect = this.getStream?.()?.connectPort ?? null;
+        message.processTransport = !!this.getStream && options.decode;
+        if (message.processTransport && connect !== this.connected) {
+          if (connect) {
+            const { port1, port2 } = new MessageChannel();
+            connect(port1);
+            message.transportPort = port2;
+          } else message.transportPort = null;
+          this.connected = connect;
+        }
+        worker.postMessage(
+          message,
+          message.transportPort ? [bytes.buffer, message.transportPort] : [bytes.buffer],
+        );
       } catch (error) {
         finish(error);
       }

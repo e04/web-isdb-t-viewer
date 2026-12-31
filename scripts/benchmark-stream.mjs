@@ -4,14 +4,15 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { syntheticIQ, testPacket } from '../tests/synthetic-iq.js';
 import { TransportJoiner } from '../src/transport/joiner.js';
+import { BLOCK_SAMPLES, WINDOW_BLOCKS } from '../src/receiver/capture/windows.js';
 
 const profileOfdm = process.argv[2] === '--ofdm';
 const args = process.argv.slice(profileOfdm ? 3 : 2);
 const rounds = Number(args[0] ?? (profileOfdm ? 8 : 6)),
   file = args[1];
 if (!Number.isInteger(rounds) || rounds < 1) throw new Error('Pass a positive round count');
-const block = 32768,
-  stride = 187 * block;
+const block = BLOCK_SAMPLES,
+  stride = WINDOW_BLOCKS * block;
 const samples = (rounds + 2) * stride;
 console.log({ cpu: cpus()[0].model, node: process.version, rounds, samples });
 const iq = file ? new Uint8Array(readFileSync(file)) : syntheticIQ(samples);
@@ -45,8 +46,10 @@ async function run(end, warmup = false) {
   });
   const total = performance.now() - start;
   const t = result.transport;
-  const joined = mode.joiner.push(t.bytes);
-  if (!file) {
+  const joined = t.bytes.length
+    ? mode.joiner.push(t.bytes)
+    : { bytes: new Uint8Array(), discontinuity: false };
+  if (!file && (!warmup || t.validPackets > 0)) {
     assert.equal(t.failedPackets, 0);
     assert.ok(t.validPackets > 0);
     assert.ok(!joined.discontinuity);

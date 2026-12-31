@@ -66,25 +66,66 @@ static void accept(byte *f, int start, int sync, int combined) {
   if (corrected)
     c->corrected++;
 }
-Control *tmcc(void) {
+static float tmccHistVotes[204];
+static float tmccLastCarriers[8];
+static int tmccHistLen;
+
+void resetControl(void) { tmccHistLen = 0; }
+
+Control *tmcc(int useHistory, int saveHistory) {
   const int bins[] = {101, 131, 286, 349};
   byte *bits = job.bits;
   float *votes = (float *)job.soft;
   job.control = (Control){0};
+
+  int prefix = (useHistory && tmccHistLen > 0) ? tmccHistLen : 0;
+  for (int i = 0; i < prefix; i++) {
+    votes[i] = tmccHistVotes[i];
+    bits[i] = votes[i] < 0;
+  }
+  if (prefix > 0 && job.symbols > 0) {
+    double vote = 0;
+    for (int i = 0; i < 4; i++) {
+      const float *a = job.carriers + bins[i] * 2;
+      const float *b = tmccLastCarriers + i * 2;
+      vote += fmax(-2, fmin(2, (double)a[0] * b[0] + (double)a[1] * b[1]));
+    }
+    votes[prefix] = (float)vote;
+    bits[prefix] = vote < 0;
+  } else {
+    votes[0] = 0;
+    bits[0] = 0;
+  }
   for (int j = 1; j < job.symbols; j++) {
     double vote = 0;
     for (int i = 0; i < 4; i++) {
       const float *a = job.carriers + j * 864 + bins[i] * 2, *b = a - 864;
       vote += fmax(-2, fmin(2, (double)a[0] * b[0] + (double)a[1] * b[1]));
     }
-    votes[j] = (float)vote;
-    bits[j] = vote < 0;
+    votes[prefix + j] = (float)vote;
+    bits[prefix + j] = vote < 0;
   }
+  int total = prefix + job.symbols;
+
+  if (saveHistory && job.symbols > 0) {
+    int keep = total > 204 ? 204 : total;
+    memcpy(tmccHistVotes, votes + (total - keep), (size_t)keep * sizeof(float));
+    tmccHistLen = keep;
+    const float *last = job.carriers + (job.symbols - 1) * 864;
+    for (int i = 0; i < 4; i++) {
+      tmccLastCarriers[i * 2] = last[bins[i] * 2];
+      tmccLastCarriers[i * 2 + 1] = last[bins[i] * 2 + 1];
+    }
+  } else if (!saveHistory) {
+    tmccHistLen = 0;
+  }
+
   // Preserve first-seen group order including alternating sync polarity.
   int head[408] = {0}, tail[408], order[408], count = 0;
-  int *next = (int *)(votes + job.symbols);
+  int *next = (int *)(votes + total);
   byte frame[204];
-  for (int start = 1; start + 204 <= job.symbols; start++) {
+  int firstStart = prefix > 0 ? 0 : 1;
+  for (int start = firstStart; start + 204 <= total; start++) {
     int word = field(bits + start + 1, 16);
     int sync = __builtin_popcount(word ^ 0x35ee) <= 1 ? 0x35ee : 0xca11;
     if (__builtin_popcount(word ^ sync) > 1)
@@ -95,21 +136,21 @@ Control *tmcc(void) {
     int key = (start + (sync == 0xca11 ? 204 : 0)) % 408;
     if (!head[key]) {
       order[count++] = key;
-      head[key] = start;
+      head[key] = start + 1;
     } else
-      next[tail[key]] = start;
+      next[tail[key]] = start + 1;
     tail[key] = start;
     next[start] = 0;
   }
   if (!job.control.frames)
     for (int i = 0; i < count; i++) {
-      int key = order[i], start = head[key];
-      if (!next[start] || !next[next[start]])
+      int key = order[i], start = head[key] - 1;
+      if (!next[start] || !next[next[start] - 1])
         continue;
       memcpy(frame, bits + start, 204);
       for (int bit = 17; bit < 204; bit++) {
         double sum = 0;
-        for (int j = start; j; j = next[j])
+        for (int j = start; j >= 0; j = next[j] - 1)
           sum += votes[j + bit];
         frame[bit] = sum < 0;
       }
@@ -117,15 +158,14 @@ Control *tmcc(void) {
     }
   // Soft-folded TMCC fallback when individual frames have >1 sync bit error.
   // Preserves alternating polarity and requires at least 3 agreeing frames.
-  if (!job.control.frames && job.symbols >= 1 + 204 * 3) {
+  if (!job.control.frames && total >= 1 + 204 * 3) {
     int bestPhase = -1, bestAlt = 0;
     double bestScore = 0;
-    for (int phase = 1; phase <= 204 && phase + 204 * 3 <= job.symbols;
-         phase++) {
+    for (int phase = 1; phase <= 204 && phase + 204 * 3 <= total; phase++) {
       for (int initAlt = 0; initAlt < 2; initAlt++) {
         int agreeing = 0;
         double totalCorr = 0;
-        for (int start = phase, alt = initAlt; start + 204 <= job.symbols;
+        for (int start = phase, alt = initAlt; start + 204 <= total;
              start += 204, alt ^= 1) {
           int expected = alt ? 0xca11 : 0x35ee;
           int matched = 0;
@@ -153,7 +193,7 @@ Control *tmcc(void) {
       memcpy(frame, bits + bestPhase, 204);
       for (int bit = 17; bit < 204; bit++) {
         double sum = 0;
-        for (int start = bestPhase, alt = bestAlt; start + 204 <= job.symbols;
+        for (int start = bestPhase, alt = bestAlt; start + 204 <= total;
              start += 204, alt ^= 1) {
           int expected = alt ? 0xca11 : 0x35ee;
           int matched = 0;

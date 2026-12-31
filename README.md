@@ -6,7 +6,7 @@ DEMO: https://e04.github.io/web-isdb-t-viewer/
 
 A browser-based ISDB-T One-Seg TV receiver for RTL-SDR.
 
-It connects directly to an RTL-SDR dongle using WebUSB, demodulates Japanese One-Seg (1seg) terrestrial digital TV signals in the browser, and plays the live MPEG-TS stream through Media Source Extensions.
+It connects directly to an RTL-SDR dongle using WebUSB, demodulates Japanese One-Seg (1seg) terrestrial digital TV signals in the browser, and plays the live MPEG-TS stream through the WebCodecs API.
 
 No native SDR software is required — the entire receiving, demodulation, and playback pipeline runs locally in the browser.
 

@@ -28,7 +28,7 @@ static void *take(int bytes) {
 // and FEC scratch after carriers. Keep filter and carrier histories outside
 // the arena so a larger next chunk cannot invalidate them.
 int plan(int samples) {
-  if (samples < 1000000 || samples > 12288000)
+  if (samples < 262144 || samples > 12288000)
     return 0;
   int n = samples / 2 + 3000, symbols = n / 1056 + 4,
       bits = (symbols + HISTORY) * 768, packedBytes = (bits + 7) / 8 + 16;
@@ -104,9 +104,12 @@ static void spectrum(const byte *iq, int n, double rate, double offset,
                      double mr, double mi) {
   memset(specPower, 0, sizeof specPower);
   int count = n / 4096 < 128 ? n / 4096 : 128;
+  if (count < 1)
+    return;
+  int denom = count > 1 ? count - 1 : 1;
   v128_t vmr = wasm_f32x4_splat((float)mr), vmi = wasm_f32x4_splat((float)mi);
   for (int j = 0; j < count; j++) {
-    int start = j * (n - 4096) / (count - 1);
+    int start = j * (n - 4096) / denom;
     const byte *src = iq + 2 * start;
     for (int i = 0; i < 4096; i += 4) {
       v128_t u = wasm_u16x8_load8x8(src + 2 * i);
@@ -262,6 +265,12 @@ static void mean_iq(const byte *iq, int n, double *mr, double *mi) {
   *mr = (double)sr / n;
   *mi = (double)si / n;
 }
+void frontend_reset(void) {
+  inputClock = outputClock = origin = 0;
+  carrierHistorySize = 0;
+  memset(tail, 0, sizeof tail);
+  memset(savedIQ, 0, sizeof savedIQ);
+}
 static void *front[] = {status, spectrumX, spectrumY};
 void *frontend(int samples, double rate, double offset, int stream, int resume,
                int track) {
@@ -269,7 +278,8 @@ void *frontend(int samples, double rate, double offset, int stream, int resume,
     inputClock = outputClock = origin = 0;
     carrierHistorySize = 0;
   }
-  int skip = resume ? 0 : nearest(rate * .2), n = samples - skip;
+  int skip = resume ? 0 : (samples >= nearest(rate * .5) ? nearest(rate * .2) : 0),
+      n = samples - skip;
   const byte *iq = job.input + 2 * skip;
   int clipped = count_clipped(job.input, samples * 2);
   double mr, mi;
@@ -294,11 +304,25 @@ void *frontend(int samples, double rate, double offset, int stream, int resume,
   return front;
 }
 void remember(int depth) {
-  carrierHistorySize = depth < 0 ? 0 : 95 * depth + 384;
-  if (carrierHistorySize > job.symbols)
-    carrierHistorySize = job.symbols;
-  const float *src = job.carriers + (job.symbols - carrierHistorySize) * 864;
-  int count = carrierHistorySize * 864;
+  if (depth < 0) {
+    carrierHistorySize = 0;
+    return;
+  }
+  int want = 95 * depth + 384;
+  if (want > HISTORY)
+    want = HISTORY;
+  int takeNew = job.symbols < want ? job.symbols : want;
+  int keepOld = want - takeNew;
+  if (keepOld > carrierHistorySize)
+    keepOld = carrierHistorySize;
+  if (keepOld > 0 && keepOld < carrierHistorySize) {
+    memmove(carrierHistory,
+            carrierHistory + (carrierHistorySize - keepOld) * 864,
+            (size_t)keepOld * 864 * sizeof(int16_t));
+  }
+  const float *src = job.carriers + (job.symbols - takeNew) * 864;
+  int16_t *dst = carrierHistory + keepOld * 864;
+  int count = takeNew * 864;
   v128_t lo = wasm_f32x4_splat(-2.0f), hi = wasm_f32x4_splat(2.0f),
          scale = wasm_f32x4_splat(256.0f);
   int i = 0;
@@ -311,10 +335,11 @@ void remember(int depth) {
         scale);
     v128_t ia = wasm_i32x4_trunc_sat_f32x4(wasm_f32x4_nearest(a));
     v128_t ib = wasm_i32x4_trunc_sat_f32x4(wasm_f32x4_nearest(b));
-    wasm_v128_store(carrierHistory + i, wasm_i16x8_narrow_i32x4(ia, ib));
+    wasm_v128_store(dst + i, wasm_i16x8_narrow_i32x4(ia, ib));
   }
   for (; i < count; i++) {
     float v = fmaxf(-2.0f, fminf(2.0f, src[i]));
-    carrierHistory[i] = (int16_t)lrintf(v * 256.0f);
+    dst[i] = (int16_t)lrintf(v * 256.0f);
   }
+  carrierHistorySize = keepOld + takeNew;
 }

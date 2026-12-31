@@ -24,10 +24,10 @@ export function runDecoder(decoder, bytes, options, report = () => {}) {
   if (
     !(bytes instanceof Uint8Array) ||
     bytes.length % 2 ||
-    bytes.length < sampleRate ||
+    bytes.length < 524288 ||
     bytes.length > 24576000
   )
-    throw new Error('Select 0.5–6 seconds of unsigned 8-bit I/Q data');
+    throw new Error('Select 0.125–6 seconds of unsigned 8-bit I/Q data');
   if (
     !Number.isFinite(sampleRate) ||
     Math.abs(sampleRate - SAMPLE_RATE) > 100 ||

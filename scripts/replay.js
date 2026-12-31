@@ -1,14 +1,20 @@
-// Local development only. Exercise the same Web Workers and MSE player as live reception.
+// Local development only. Exercise the same Web Workers and WebCodecs player as live reception.
 import { syntheticIQ } from '../tests/synthetic-iq.js';
 import { Receiver } from '../src/receiver/receiver.js';
 import { IQReplay } from '../src/receiver/capture/iq-replay.js';
-import { attachLivePlayer } from '../src/media/live-player.ts';
+import { WINDOW_BLOCKS } from '../src/receiver/capture/windows.js';
+import { attachWebCodecsPlayer } from '../src/media/webcodecs-player.ts';
 
 const start = document.querySelector('#start');
 const stop = document.querySelector('#stop');
 const status = document.querySelector('#status');
 const results = document.querySelector('#results');
-const video = document.querySelector('video');
+function freshCanvas() {
+  const previous = document.querySelector('canvas');
+  const canvas = previous.cloneNode(false);
+  previous.replaceWith(canvas);
+  return canvas;
+}
 const record = (value) => (results.textContent += JSON.stringify(value) + '\n');
 let receiver;
 function noise() {
@@ -33,7 +39,8 @@ start.onclick = async () => {
       : qpsk
         ? syntheticIQ(749 * 32768)
         : noise();
-    if (bytes.length < 187 * 65536) throw new Error('Need at least one complete 3-second chunk');
+    if (bytes.length < WINDOW_BLOCKS * 65536)
+      throw new Error('Need at least one complete 256 ms chunk');
     const device = new IQReplay(bytes, { realtime: true });
     let previous,
       source,
@@ -41,10 +48,7 @@ start.onclick = async () => {
       lastLatency = 0;
     const runs = [];
     const started = performance.now();
-    video.onplaying = () => {
-      record({ firstPlayingMs: performance.now() - started });
-      video.onplaying = null;
-    };
+    let reportedFirstFrame = false;
     receiver = new Receiver(
       (state) => {
         status.textContent = state.status;
@@ -52,11 +56,19 @@ start.onclick = async () => {
           dispose?.();
           source = state.stream;
           const stream = source;
-          dispose =
+          const handle =
             stream &&
-            attachLivePlayer(video, stream, record, (message) =>
-              receiver.recoverPlayback(stream, message),
-            );
+            attachWebCodecsPlayer(freshCanvas(), stream, {
+              report: record,
+              initialMuted: true,
+              onStateChange: (playerState) => {
+                if (playerState.hasVideo && !reportedFirstFrame) {
+                  reportedFirstFrame = true;
+                  record({ firstPlayingMs: performance.now() - started });
+                }
+              },
+            });
+          dispose = handle ? () => handle.dispose() : undefined;
         }
         const { transport, decodeMs, waitMs, workerStartupMs, dropped, recoveries } = state;
         if (transport && transport !== previous) {

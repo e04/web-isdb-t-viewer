@@ -46,14 +46,14 @@ export function testPacket(id) {
   return packet;
 }
 
-function codedBits(symbols, errors, rate) {
+function codedBits(symbols, errors, rate, packetForId) {
   const pattern = ['11', '1101', '110110', '1101100110', '11010101100110'][rate];
   const perFrame = [48, 64, 72, 80, 84][rate];
   const count = Math.ceil((symbols * perFrame) / 204) + 12;
   const interleaved = new Uint8Array(count * 204);
   let reg;
   for (let p = 0; p < count; p++) {
-    const data = rsEncode(testPacket(p));
+    const data = rsEncode(packetForId(p));
     for (let i = 0; i < errors; i++) data[1 + i * 23] ^= 123;
     if (p % perFrame === 0) reg = 0xa9;
     for (let i = 0; i < 204; i++) {
@@ -87,12 +87,20 @@ function codedBits(symbols, errors, rate) {
 
 export function syntheticIQ(
   samples,
-  { guard = 128, rateIndex = 1, frames, cfo = 123, frameErrors = [], packetErrors = 0 } = {},
+  {
+    guard = 128,
+    rateIndex = 1,
+    frames,
+    cfo = 123,
+    frameErrors = [],
+    packetErrors = 0,
+    packetForId = testPacket,
+  } = {},
 ) {
   const period = 1024 + guard,
     ratio = SAMPLE_RATE / ANALYSIS_RATE,
     symbols = Math.ceil(samples / ratio / period) + 1;
-  const coded = codedBits(symbols + 190, packetErrors, rateIndex);
+  const coded = codedBits(symbols + 190, packetErrors, rateIndex, packetForId);
   frames ??= [tmccFrame({ rateIndex }), tmccFrame({ rateIndex }, 0xca11)];
   for (const f of frames) for (const i of frameErrors) f[i] ^= 1;
   const controls = new Set([101, 131, 286, 349, 7, 89, 206, 209, 226, 244, 377, 407]);

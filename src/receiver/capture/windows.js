@@ -1,12 +1,13 @@
 // @ts-check
 export const BLOCK_SAMPLES = 32768;
 const BLOCK_BYTES = BLOCK_SAMPLES * 2;
-const COUNT = 187;
+// 16 blocks = 524,288 samples = 256 ms @ 2.048 MS/s for low-latency streaming.
+export const WINDOW_BLOCKS = 16;
 
 export class WindowAssembler {
   /** @param {number} sampleRate @param {number} startedAt */
   constructor(sampleRate, startedAt) {
-    this.count = COUNT;
+    this.count = WINDOW_BLOCKS;
     this.sampleRate = sampleRate;
     this.startedAt = startedAt;
     this.bytes = new Uint8Array(this.count * BLOCK_BYTES);
@@ -32,13 +33,6 @@ export class WindowAssembler {
     };
   }
   get progress() {
-    return this.index % 16 === 0 ? (this.index * 100) / this.count : null;
-  }
-  monitor() {
-    if (this.index < 32 || this.index % 64 !== 0) return null;
-    return {
-      bytes: this.bytes.slice((this.index - 32) * BLOCK_BYTES, this.index * BLOCK_BYTES),
-      firstSample: this.position - 32 * BLOCK_SAMPLES,
-    };
+    return this.index % 4 === 0 ? (this.index * 100) / this.count : null;
   }
 }

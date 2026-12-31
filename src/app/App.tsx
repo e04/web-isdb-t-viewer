@@ -27,7 +27,6 @@ function App() {
     gainOptions,
     supported,
     reportPlaybackError,
-    recoverPlayback,
     connect,
     stop,
     changeChannel,
@@ -133,11 +132,7 @@ function App() {
         <Grid gutter="md">
           <Grid.Col span={{ base: 12, md: 8 }}>
             <Stack gap="md">
-              <VideoPlayer
-                stream={state.stream}
-                reportError={reportPlaybackError}
-                recoverPlayback={recoverPlayback}
-              />
+              <VideoPlayer stream={state.stream} reportError={reportPlaybackError} />
               <ProgramInformation information={state.programInformation} running={state.running} />
               <Paper withBorder p="md">
                 <SimpleGrid

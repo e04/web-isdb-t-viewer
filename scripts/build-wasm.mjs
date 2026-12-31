@@ -14,9 +14,15 @@ execFileSync(
     'native/rs.c',
     '-DFREQUENCY_PERM=' + FREQUENCY_PERM.join(','),
     '-DTMCC_H=' + TMCC_H.join(','),
-    ...['decoder_init', 'plan', 'input_buffer', 'prediction', 'decode', 'correct'].map(
-      (name) => '-Wl,--export=' + name,
-    ),
+    ...[
+      'decoder_init',
+      'decoder_reset',
+      'plan',
+      'input_buffer',
+      'prediction',
+      'decode',
+      'correct',
+    ].map((name) => '-Wl,--export=' + name),
     // Used by the synthetic transmitter and FFT tests.
     '-Wl,--export=transform',
     '-O3',

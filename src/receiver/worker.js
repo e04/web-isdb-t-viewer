@@ -2,7 +2,9 @@ import { runDecoder } from '../decoder/pipeline.js';
 
 import { loadDecoder } from '../decoder/wasm.js';
 
-let ready, previous;
+import { TransportPipeline } from '../transport/pipeline.js';
+
+let ready, previous, pipeline, transportPort;
 self.onmessage = async ({ data }) => {
   const startedAt = performance.timeOrigin + performance.now();
   const { sessionId, jobId, firstSample, options, buffer } = data;
@@ -36,6 +38,16 @@ self.onmessage = async ({ data }) => {
       result.raw,
       result.points,
     ];
+    if (result.transport && data.processTransport) {
+      if (data.transportPort !== undefined) {
+        transportPort?.close();
+        transportPort = data.transportPort;
+      }
+      pipeline ??= new TransportPipeline();
+      const { bytes, delivery } = pipeline.deliver(result.transport.bytes, transportPort);
+      result.delivery = delivery;
+      result.transport.bytes = bytes;
+    }
     if (result.transport) transfers.push(result.transport.bytes);
     send(
       { startedAt, type: options.decode ? 'decoded' : 'monitored', result },

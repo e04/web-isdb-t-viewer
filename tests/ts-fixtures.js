@@ -1,4 +1,4 @@
-import { crc32Mpeg } from '../src/transport/program-association.js';
+import { crc32Mpeg } from '../src/transport/psi.js';
 export function pmtPackets(descriptors = 0) {
   const length = 18 + descriptors;
   const pmt = Uint8Array.from([

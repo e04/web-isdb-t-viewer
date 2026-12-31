@@ -46,7 +46,15 @@ export class TransportJoiner {
         lastNew = next;
         lastOld = at;
       }
-      if (matches >= 3) {
+      // During acquisition a short decode can expose just one or two packets.
+      // Only accept a short anchor if the entire previous window is the exact
+      // prefix of a longer window, including headers, counters and payload.
+      const startupPrefix =
+        this.tail.length < 3 * PACKET &&
+        bytes.length > this.tail.length &&
+        matches > 0 &&
+        this.tail.every((value, i) => value === bytes[i]);
+      if (matches >= 3 || startupPrefix) {
         cut = lastNew + PACKET;
         // Include any trailing matching PSI/null packets without inventing an anchor.
         for (

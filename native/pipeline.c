@@ -12,15 +12,26 @@ int symbols(void);
 void *equalize(int, int, int);
 int deinterleave(int, int, int);
 void remember(int);
+void frontend_reset(void);
 
 // Rolling windows receive a prediction from the scheduler. A continuous
 // stream instead advances by the actual filtered sample count.
 static Frame cached;
+void decoder_reset(void) {
+  hint = (Hint){0};
+  aligned = 0;
+  historyDepth = -1;
+  historyRate = -1;
+  cached = (Frame){0};
+  resetControl();
+  frontend_reset();
+}
 Frame *prediction(int guard, double timing, double ppm, double cfo,
                   double elapsed, int offset, int phase) {
   hint = (Hint){guard, offset, phase, 0, timing, ppm, cfo, elapsed};
   historyDepth = -1;
   cached = (Frame){0};
+  resetControl();
   return &cached;
 }
 static void *lock_signal(int resume, double elapsed) {
@@ -93,7 +104,7 @@ progress(int stage, int index, int count);
 enum Stage { INPUT, SYNC, FFT, EQ, TMCC, DEINTERLEAVE, VITERBI, RS };
 enum Status { OK, NO_FRAME, NOT_TV, DIFFERENTIAL, UNSUPPORTED, NO_SYNC };
 void *frontend(int, double, double, int, int, int);
-Control *tmcc(void);
+Control *tmcc(int, int);
 double *decode_phase(int);
 int *recover(void);
 typedef struct {
@@ -106,9 +117,11 @@ typedef struct {
 } Result;
 static Result result;
 
-static int transport(void) {
+static int transport(int stream) {
   progress(TMCC, 0, 0);
-  Control *c = result.control = tmcc();
+  int useTmccHist = stream && aligned && hint.symbols > 0;
+  int saveTmccHist = stream && tracked();
+  Control *c = result.control = tmcc(useTmccHist, saveTmccHist);
   if (!c->frames) {
     if (!aligned || c->invalid || !cached.partial)
       return NO_FRAME;
@@ -150,13 +163,16 @@ Result *decode(int samples, double rate, double offset, int stream, int resume,
   progress(EQ, 0, 0);
   result.quality = estimate(full);
   if (full) {
-    result.status = transport();
+    result.status = transport(stream);
     if (stream) {
       Frame f = job.control.frame;
       int good = result.packets && result.packets[1] > 0;
-      finish(good ? f.rate : -1, good ? f.depth : -1);
+      int validOneSeg = job.control.frames > 0 && !f.system && !f.segment &&
+                        f.modulation == 1 && f.segments == 1 && f.partial;
+      int keep = good || validOneSeg;
+      finish(keep ? f.rate : -1, keep ? f.depth : -1);
       // Never extend the lifetime of a cached frame on a cache hit.
-      cached = good && job.control.frames ? f : (Frame){0};
+      cached = keep && job.control.frames ? f : (Frame){0};
     }
   }
   return &result;

@@ -1,7 +1,6 @@
 // @ts-check
 import { GainController, INITIAL_GAIN } from '../runtime/gain-controller.js';
 import { receive } from '../runtime/receive.js';
-import { TransportPipeline } from '../../transport/pipeline.js';
 import { LiveTransport } from '../../media/live-transport.js';
 import { channels } from '../channels.js';
 import { selectDevice, watchDisconnect, tune } from '../../radio/device.js';
@@ -126,7 +125,6 @@ export class ReceiverSession {
     this.abort?.abort();
 
     this.state.stream?.close();
-    this.transport = null;
 
     const device = this.device;
     this.device = null;
@@ -160,7 +158,6 @@ export class ReceiverSession {
     }
     const epoch = ++this.epoch,
       device = this.device;
-    this.transport = new TransportPipeline();
     this.overflow = false;
 
     this.abort = new AbortController();
@@ -185,6 +182,7 @@ export class ReceiverSession {
         signal,
         sessionId: epoch,
         workerFactory: this.workerFactory,
+        getStream: () => this.state.stream,
         events: {
           drop: () => this.emit({ dropped: this.state.dropped + 1 }),
           decoded: (result, capture, timing) => this.decoded(result, capture, timing),
@@ -221,16 +219,16 @@ export class ReceiverSession {
       transport: { ...stats, firstSample: capture.firstSample, timings: result.timings },
       ...timing,
     });
-    if (!bytes.length) {
+    if (!bytes.length && !(result.delivery && stats.validPackets)) {
       this.emit({ status: 'Searching', error: stats.error || 'No valid transport packets' });
       return;
     }
-    if (!this.transport) return;
-    const { playable, programInformation, discontinuity } = this.transport.push(bytes);
+    if (!this.state.stream) return;
+    const { servicePid, programInformation = null, discontinuity, groups } = result.delivery ?? {};
     if (discontinuity && this.state.stream)
       this.log('Transport discontinuity: continuing playback across gap');
-    if (!playable.length) this.log('Waiting for a one-seg PMT');
-    else this.publish(playable);
+    if (bytes.length) this.publish(bytes, { servicePid, discontinuity, groups });
+    else if (servicePid == null) this.log('Waiting for a one-seg PMT');
     this.emit({
       programInformation,
       error: '',
@@ -238,11 +236,11 @@ export class ReceiverSession {
       latency: (performance.now() - capture.capturedAt) / 1000,
     });
   }
-  /** @param {Uint8Array} bytes */
-  publish(bytes) {
+  /** @param {Uint8Array} bytes @param {import('../../media/live-transport.js').TransportMeta} [meta] */
+  publish(bytes, meta) {
     const { stream } = this.state;
     if (!stream) return;
-    if (stream.write(bytes)) {
+    if (stream.write(bytes, meta)) {
       if (!stream.size) this.overflow = false;
       return;
     }

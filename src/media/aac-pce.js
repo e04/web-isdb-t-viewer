@@ -27,10 +27,14 @@ export function aacPceConfig(frame) {
   if (read(1)) read(4);
   if (read(1)) read(3);
   let channels = lfe;
+  let frontSceCount = 0;
   for (let i = 0; i < front + side + back; i++) {
-    channels += read(1) ? 2 : 1;
+    const isCpe = read(1);
+    channels += isCpe ? 2 : 1;
+    if (i < front && !isCpe) frontSceCount++;
     read(4);
   }
+  const dualMono = front === 2 && side === 0 && back === 0 && lfe === 0 && frontSceCount === 2;
   for (let i = 0; i < lfe + associated; i++) read(4);
   for (let i = 0; i < coupling; i++) read(5);
   position = Math.ceil(position / 8) * 8;
@@ -50,6 +54,7 @@ export function aacPceConfig(frame) {
   return {
     config,
     channel_count: channels,
+    dual_mono: dualMono,
     sampling_rate: frequencies[frequency],
     codec_mimetype: 'mp4a.40.2',
     original_codec_mimetype: 'mp4a.40.2',

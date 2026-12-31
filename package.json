@@ -12,7 +12,6 @@
     "lint:fix": "oxlint --fix",
     "preview": "vite preview --host 127.0.0.1",
     "test": "node --test tests/*.test.js",
-    "postinstall": "node scripts/patch-mpegts.mjs",
     "build:wasm": "node scripts/build-wasm.mjs",
     "benchmark:stream": "node scripts/benchmark-stream.mjs",
     "benchmark:ofdm": "node scripts/benchmark-stream.mjs --ofdm"
@@ -22,7 +21,7 @@
     "@mantine/core": "^8.2.7",
     "@mantine/hooks": "^8.2.7",
     "arib-mmt-tlv-ts": "2.0.2",
-    "mpegts.js": "1.8.2",
+    "aribb24.js": "^2.0.37",
     "react": "^19.1.1",
     "react-dom": "^19.1.1"
   },

@@ -1,7 +1,7 @@
 import { readSection } from 'arib-mmt-tlv-ts/ts/si.js';
 import { decodeSIText } from 'arib-mmt-tlv-ts/ts/si-text-decoder.js';
+import { PsiSectionAssembler, SI_PIDS, TS_PACKET_SIZE } from './psi.js';
 
-const PIDS = new Set([0x10, 0x11, 0x12, 0x26, 0x27]);
 const text = (bytes) => decodeSIText(bytes).trim();
 function duration(value) {
   if (value == null) return null;
@@ -35,18 +35,18 @@ function eventInfo(event) {
 // Keeps SI across decode windows. Only the service selected by the video PMT is exposed.
 export class ProgramInformation {
   constructor() {
-    this.sections = new Map();
+    this.assembler = new PsiSectionAssembler(4096);
     this.services = new Map();
   }
   resetFragments() {
-    this.sections.clear();
+    this.assembler.reset();
   }
   service(id) {
     if (!this.services.has(id))
       this.services.set(id, { serviceId: id, stationName: '', current: null, next: null });
     return this.services.get(id);
   }
-  read(bytes, pid) {
+  consumeSection(bytes, pid) {
     try {
       // The library validates MPEG CRC before parsing descriptors.
       const section = readSection(bytes);
@@ -79,65 +79,7 @@ export class ProgramInformation {
       // Damaged descriptors must not interrupt audio/video playback.
     }
   }
-  append(pid, state, bytes, multiple) {
-    state.bytes.push(...bytes);
-    while (state.bytes.length >= 3) {
-      if (state.bytes[0] === 0xff) {
-        state.bytes = [];
-        return;
-      }
-      const length = 3 + ((state.bytes[1] & 15) << 8) + state.bytes[2];
-      if (length < 12 || length > 4096) {
-        this.sections.delete(pid);
-        return;
-      }
-      if (state.bytes.length < length) return;
-      this.read(Uint8Array.from(state.bytes.splice(0, length)), pid);
-      if (!multiple) {
-        state.bytes = [];
-        return;
-      }
-    }
-  }
-  push(bytes, serviceId) {
-    for (let at = 0; at + 188 <= bytes.length; at += 188) {
-      const packet = bytes.subarray(at, at + 188);
-      const pid = ((packet[1] & 31) << 8) | packet[2];
-      if (!PIDS.has(pid)) continue;
-      if (packet[0] !== 0x47 || packet[1] & 128 || packet[3] & 192) {
-        this.sections.delete(pid);
-        continue;
-      }
-      const adaptation = !!(packet[3] & 32);
-      if (adaptation && packet[4] > 0 && packet[5] & 128) this.sections.delete(pid);
-      if (!(packet[3] & 16)) continue;
-      let offset = 4 + (adaptation ? 1 + packet[4] : 0);
-      if (offset >= 188) {
-        this.sections.delete(pid);
-        continue;
-      }
-      const cc = packet[3] & 15;
-      let state = this.sections.get(pid);
-      if (state?.cc === cc) continue;
-      if (state && ((state.cc + 1) & 15) !== cc) {
-        this.sections.delete(pid);
-        state = null;
-      }
-      if (packet[1] & 64) {
-        const pointer = packet[offset++];
-        if (offset + pointer > 188) {
-          this.sections.delete(pid);
-          continue;
-        }
-        if (state?.bytes.length)
-          this.append(pid, state, packet.subarray(offset, offset + pointer), false);
-        offset += pointer;
-        state = { cc, bytes: [] };
-        this.sections.set(pid, state);
-      } else if (!state?.bytes.length) continue;
-      state.cc = cc;
-      this.append(pid, state, packet.subarray(offset), true);
-    }
+  getInfo(serviceId) {
     if (serviceId == null) return null;
     const service = this.services.get(serviceId);
     return {
@@ -146,5 +88,16 @@ export class ProgramInformation {
       current: service?.current ?? null,
       next: service?.next ?? null,
     };
+  }
+  push(bytes, serviceId) {
+    for (let at = 0; at + TS_PACKET_SIZE <= bytes.length; at += TS_PACKET_SIZE) {
+      const packet = bytes.subarray(at, at + TS_PACKET_SIZE);
+      const pid = ((packet[1] & 31) << 8) | packet[2];
+      if (!SI_PIDS.has(pid)) continue;
+      this.assembler.pushPacket(packet, (sectionPid, section) => {
+        this.consumeSection(section, sectionPid);
+      });
+    }
+    return this.getInfo(serviceId);
   }
 }

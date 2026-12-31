@@ -72,7 +72,6 @@ test('USB short reads stop reception and surface a recoverable error', async () 
 });
 test('decoder continues after a corrupt capture and publishes live transport', async () => {
   const receiver = new Receiver(() => {});
-  receiver.transport = { push: (playable) => ({ playable }) };
   receiver.emit({ stream: new LiveTransport() });
   let delivered;
   receiver.state.stream.subscribe((bytes) => {
@@ -182,16 +181,18 @@ test('transport discontinuity keeps the active live stream alive for gap recover
   const delivered = [];
   stream.subscribe((bytes) => delivered.push(bytes));
   receiver.emit({ stream, running: true });
-  receiver.transport = {
-    push: (bytes) => ({ playable: bytes, programInformation: null, discontinuity: true }),
-  };
   const payload = transport();
   receiver.decoded(
-    { metrics: { symbols: 10 }, transport: { bytes: payload } },
+    {
+      metrics: { symbols: 10 },
+      transport: { bytes: payload },
+      delivery: { discontinuity: true, programInformation: null, direct: false },
+    },
     { firstSample: 100, capturedAt: 0 },
     { decodeMs: 5, waitMs: 1 },
   );
   assert.equal(receiver.state.stream, stream);
   assert.equal(stream.closed, false);
   assert.deepEqual(delivered, [payload]);
+  assert.ok(receiver.state.logs.some((line) => line.includes('Transport discontinuity')));
 });
