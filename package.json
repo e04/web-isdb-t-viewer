@@ -14,6 +14,7 @@
     "test": "node --test tests/*.test.js",
     "build:wasm": "node scripts/build-wasm.mjs",
     "benchmark:stream": "node scripts/benchmark-stream.mjs",
+    "benchmark:channel": "node scripts/benchmark-channel.mjs",
     "benchmark:ofdm": "node scripts/benchmark-stream.mjs --ofdm"
   },
   "dependencies": {

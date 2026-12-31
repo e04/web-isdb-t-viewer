@@ -1,7 +1,13 @@
 import type { LiveTransport } from '../media/live-transport.js';
 export interface ReceptionResult {
   points: Float32Array;
-  spectrum: { x: Float32Array; y: Float32Array };
+  spectrum: {
+    x: Float32Array;
+    y: Float32Array;
+    frames?: Float32Array;
+    frameCount?: number;
+    frameBins?: number;
+  };
   metrics: {
     locked: boolean;
     clockPpm: number | null;

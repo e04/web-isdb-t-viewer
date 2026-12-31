@@ -9,11 +9,14 @@ int channels[4][384];
 double pilot[432];
 static float coefficients[1024 * 64], window[4096];
 static double energy;
+#define SPEC_FRAMES 16
+#define SPEC_BINS 1024
 static float spectrumX[4096], spectrumY[4096];
-static float specR[4096], specQ[4096], specPower[4096];
+static float spectrumFrames[SPEC_FRAMES * SPEC_BINS];
+static float specR[4096], specQ[4096], specPower[4096], specSlice[4096];
 static double inputClock, outputClock, origin;
 static float tail[128], savedIQ[2560 * 2];
-static double status[2];
+static double status[3];
 int16_t carrierHistory[HISTORY * 864];
 int carrierHistorySize;
 static uintptr_t cursor;
@@ -100,35 +103,51 @@ void decoder_init(void) {
   initControl();
   initRs();
 }
-static void spectrum(const byte *iq, int n, double rate, double offset,
-                     double mr, double mi) {
+static int spectrum(const byte *iq, int n, double rate, double offset,
+                    double mr, double mi) {
   memset(specPower, 0, sizeof specPower);
   int count = n / 4096 < 128 ? n / 4096 : 128;
   if (count < 1)
-    return;
+    return 0;
+  int frames = count < SPEC_FRAMES ? count : SPEC_FRAMES;
   int denom = count > 1 ? count - 1 : 1;
   v128_t vmr = wasm_f32x4_splat((float)mr), vmi = wasm_f32x4_splat((float)mi);
-  for (int j = 0; j < count; j++) {
-    int start = j * (n - 4096) / denom;
-    const byte *src = iq + 2 * start;
-    for (int i = 0; i < 4096; i += 4) {
-      v128_t u = wasm_u16x8_load8x8(src + 2 * i);
-      v128_t lo = wasm_f32x4_convert_i32x4(wasm_u32x4_extend_low_u16x8(u));
-      v128_t hi = wasm_f32x4_convert_i32x4(wasm_u32x4_extend_high_u16x8(u));
-      v128_t w = wasm_v128_load(window + i);
-      v128_t vr = wasm_f32x4_mul(
-          wasm_f32x4_sub(wasm_i32x4_shuffle(lo, hi, 0, 2, 4, 6), vmr), w);
-      v128_t vq = wasm_f32x4_mul(
-          wasm_f32x4_sub(wasm_i32x4_shuffle(lo, hi, 1, 3, 5, 7), vmi), w);
-      wasm_v128_store(specR + i, vr);
-      wasm_v128_store(specQ + i, vq);
+  for (int f = 0; f < frames; f++) {
+    int j0 = f * count / frames, j1 = (f + 1) * count / frames;
+    int sliceCount = j1 - j0;
+    memset(specSlice, 0, sizeof specSlice);
+    for (int j = j0; j < j1; j++) {
+      int start = j * (n - 4096) / denom;
+      const byte *src = iq + 2 * start;
+      for (int i = 0; i < 4096; i += 4) {
+        v128_t u = wasm_u16x8_load8x8(src + 2 * i);
+        v128_t lo = wasm_f32x4_convert_i32x4(wasm_u32x4_extend_low_u16x8(u));
+        v128_t hi = wasm_f32x4_convert_i32x4(wasm_u32x4_extend_high_u16x8(u));
+        v128_t w = wasm_v128_load(window + i);
+        v128_t vr = wasm_f32x4_mul(
+            wasm_f32x4_sub(wasm_i32x4_shuffle(lo, hi, 0, 2, 4, 6), vmr), w);
+        v128_t vq = wasm_f32x4_mul(
+            wasm_f32x4_sub(wasm_i32x4_shuffle(lo, hi, 1, 3, 5, 7), vmi), w);
+        wasm_v128_store(specR + i, vr);
+        wasm_v128_store(specQ + i, vq);
+      }
+      transform_f32(specR, specQ, 4096);
+      for (int i = 0; i < 4096; i += 4) {
+        v128_t vr = wasm_v128_load(specR + i), vq = wasm_v128_load(specQ + i);
+        v128_t p = wasm_f32x4_add(wasm_f32x4_mul(vr, vr), wasm_f32x4_mul(vq, vq));
+        wasm_v128_store(specSlice + i,
+                        wasm_f32x4_add(wasm_v128_load(specSlice + i), p));
+        wasm_v128_store(specPower + i,
+                        wasm_f32x4_add(wasm_v128_load(specPower + i), p));
+      }
     }
-    transform_f32(specR, specQ, 4096);
-    for (int i = 0; i < 4096; i += 4) {
-      v128_t vr = wasm_v128_load(specR + i), vq = wasm_v128_load(specQ + i);
-      v128_t p = wasm_f32x4_add(wasm_f32x4_mul(vr, vr), wasm_f32x4_mul(vq, vq));
-      wasm_v128_store(specPower + i,
-                      wasm_f32x4_add(wasm_v128_load(specPower + i), p));
+    double sliceNorm = sliceCount * energy * rate * 4.0;
+    float *dst = spectrumFrames + f * SPEC_BINS;
+    for (int b = 0; b < SPEC_BINS; b++) {
+      int base = (b * 4 + 2048) & 4095;
+      double sum = (double)specSlice[base] + specSlice[base + 1] +
+                   specSlice[base + 2] + specSlice[base + 3];
+      dst[b] = (float)(10 * log10(fmax(1e-20, sum / sliceNorm)));
     }
   }
   double norm = count * energy * rate;
@@ -137,6 +156,7 @@ static void spectrum(const byte *iq, int n, double rate, double offset,
     spectrumY[i] = (float)(10 * log10(fmax(1e-20, specPower[(i + 2048) & 4095] /
                                                       norm)));
   }
+  return frames;
 }
 #define TILE 16384
 static float mixed[(TILE + 160) * 2];
@@ -271,7 +291,7 @@ void frontend_reset(void) {
   memset(tail, 0, sizeof tail);
   memset(savedIQ, 0, sizeof savedIQ);
 }
-static void *front[] = {status, spectrumX, spectrumY};
+static void *front[] = {status, spectrumX, spectrumY, spectrumFrames};
 void *frontend(int samples, double rate, double offset, int stream, int resume,
                int track) {
   if (!resume) {
@@ -284,7 +304,7 @@ void *frontend(int samples, double rate, double offset, int stream, int resume,
   int clipped = count_clipped(job.input, samples * 2);
   double mr, mi;
   mean_iq(iq, n, &mr, &mi);
-  spectrum(iq, n, rate, offset, mr, mi);
+  int specFrames = spectrum(iq, n, rate, offset, mr, mi);
   double ratio = rate / RATE,
          end = stream ? ceil((inputClock + n - 32) / ratio) : floor(n / ratio);
   int prefix = resume ? 2560 : 0;
@@ -298,6 +318,7 @@ void *frontend(int samples, double rate, double offset, int stream, int resume,
     memcpy(savedIQ, job.iq + 2 * (job.samples - 2560), sizeof savedIQ);
   status[0] = 100. * clipped / (samples * 2);
   status[1] = end - job.samples - origin;
+  status[2] = specFrames;
   origin = end - job.samples;
   inputClock += n;
   outputClock = end;

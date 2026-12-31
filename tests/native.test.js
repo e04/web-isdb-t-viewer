@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadDecoder } from '../src/decoder/wasm.js';
 import { runDecoder } from '../src/decoder/pipeline.js';
-import { syntheticIQ, testPacket, rsEncode } from './synthetic-iq.js';
+import { syntheticIQ, noisyIQ, testPacket, rsEncode } from './synthetic-iq.js';
 
 test('the production loader rejects missing SIMD support', async (t) => {
   t.mock.method(WebAssembly, 'instantiate', async () => {
@@ -76,4 +76,17 @@ test('native monitor handles non-nominal rates, offline acquisition and repeated
     for (const key of ['raw', 'points', 'correlation'])
       assert.deepEqual(repeated[key], actual[key]);
   }
+});
+
+test('adaptive pilots average stationary noise but follow a rotating echo', async () => {
+  const decoder = await loadDecoder();
+  const iq = syntheticIQ(2048000);
+  const decode = (bytes) => runDecoder(decoder, bytes, { decode: true, live: true }).transport;
+  // Fixed ±8 smoothing recovers 113 of 148 packets for this noise seed.
+  const weak = decode(noisyIQ(iq, 0.31, 42));
+  assert.ok(weak.validPackets >= 130);
+  // Fixed ±24 smoothing blurs this 30 Hz echo and loses 12 packets.
+  const changing = decode(noisyIQ(iq, 0.37, 44, 0.45, 30));
+  assert.equal(changing.validPackets, 148);
+  assert.equal(changing.failedPackets, 0);
 });

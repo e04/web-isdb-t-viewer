@@ -34,6 +34,7 @@ self.onmessage = async ({ data }) => {
     const transfers = [
       result.spectrum.x,
       result.spectrum.y,
+      result.spectrum.frames,
       result.correlation,
       result.raw,
       result.points,

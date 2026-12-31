@@ -2,9 +2,10 @@
 
 static float searchR[100][612], searchQ[100][612];
 static int searchSym[100];
-static float ringR[17][432], ringQ[17][432];
-static float ringEst[17][72];
-static double ringPwr[17];
+enum { MAX_LAG = 24, RING_SIZE = 2 * MAX_LAG + 1 };
+static float ringR[RING_SIZE][432], ringQ[RING_SIZE][432];
+static float ringEst[RING_SIZE][72];
+static double ringPwr[RING_SIZE];
 
 static void extract_bins(const float *symR, const float *symQ, int first,
                          int count, float *dstR, float *dstQ) {
@@ -50,50 +51,60 @@ static void search(int low, int high, int expected, int n,
 }
 
 static void smooth_symbol(int j, float *f, double *powerAcc) {
-  int slotJ = j % 17;
+  int slotJ = j % RING_SIZE;
   const float *ej = ringEst[slotJ];
   double pj = ringPwr[slotJ];
   memcpy(f, ej, 72 * sizeof(float));
   double weight = 1;
-  for (int d = -8; d <= 8; d += 4) {
-    int h = j + d;
-    if (!d || h < 0 || h >= job.symbols)
-      continue;
-    int slotH = h % 17;
-    double ph = ringPwr[slotH];
-    if (ph > 2 * pj || ph < .5 * pj)
-      continue;
-    const float *eh = ringEst[slotH];
-    v128_t vre = wasm_f32x4_splat(0), vim = wasm_f32x4_splat(0);
-    for (int p = 0; p < 72; p += 4) {
-      v128_t a = wasm_v128_load(ej + p), b = wasm_v128_load(eh + p);
-      vre = wasm_f32x4_add(vre, wasm_f32x4_mul(a, b));
-      vim = wasm_f32x4_add(
-          vim, wasm_f32x4_mul(a, wasm_i32x4_shuffle(b, b, 1, 0, 3, 2)));
-    }
-    double re = (double)wasm_f32x4_extract_lane(vre, 0) +
-                wasm_f32x4_extract_lane(vre, 1) +
-                wasm_f32x4_extract_lane(vre, 2) +
-                wasm_f32x4_extract_lane(vre, 3);
-    // y * eb_r - x * eb_i = -(x * eb_i - y * eb_r) -> lane1 - lane0 + lane3 - lane2
-    double im = (double)wasm_f32x4_extract_lane(vim, 1) -
-                wasm_f32x4_extract_lane(vim, 0) +
-                wasm_f32x4_extract_lane(vim, 3) -
-                wasm_f32x4_extract_lane(vim, 2);
-    double length = sqrt(re * re + im * im),
-           coherence = length / fmax(1e-24, sqrt(pj * ph));
-    if (coherence < .45)
-      continue;
-    double w = coherence * (d == 4 || d == -4 ? 1 : .6);
-    weight += w;
-    float fr = (float)(re * w / length), fi = (float)(im * w / length);
-    v128_t vfr = wasm_f32x4_splat(fr), vfi = wasm_f32x4_make(-fi, fi, -fi, fi);
-    for (int p = 0; p < 72; p += 4) {
-      v128_t b = wasm_v128_load(eh + p);
-      v128_t bs = wasm_i32x4_shuffle(b, b, 1, 0, 3, 2);
-      v128_t prod = wasm_f32x4_add(wasm_f32x4_mul(b, vfr),
-                                   wasm_f32x4_mul(bs, vfi));
-      wasm_v128_store(f + p, wasm_f32x4_add(wasm_v128_load(f + p), prod));
+  // Strong pilots need little averaging. For noisy pilots, extend each
+  // side independently while the phase-aligned channel stays coherent.
+  int limit = job.quality.score > .94 ? 8 : MAX_LAG;
+  for (int direction = -1; direction <= 1; direction += 2) {
+    double near = 0;
+    for (int lag = 4; lag <= limit; lag += 4) {
+      int h = j + direction * lag;
+      if (h < 0 || h >= job.symbols)
+        break;
+      int slotH = h % RING_SIZE;
+      double ph = ringPwr[slotH];
+      if (ph > 2 * pj || ph < .5 * pj)
+        break;
+      const float *eh = ringEst[slotH];
+      v128_t vre = wasm_f32x4_splat(0), vim = wasm_f32x4_splat(0);
+      for (int p = 0; p < 72; p += 4) {
+        v128_t a = wasm_v128_load(ej + p), b = wasm_v128_load(eh + p);
+        vre = wasm_f32x4_add(vre, wasm_f32x4_mul(a, b));
+        vim = wasm_f32x4_add(
+            vim, wasm_f32x4_mul(a, wasm_i32x4_shuffle(b, b, 1, 0, 3, 2)));
+      }
+      double re = (double)wasm_f32x4_extract_lane(vre, 0) +
+                  wasm_f32x4_extract_lane(vre, 1) +
+                  wasm_f32x4_extract_lane(vre, 2) +
+                  wasm_f32x4_extract_lane(vre, 3);
+      // y * eb_r - x * eb_i = -(x * eb_i - y * eb_r) -> lane1 - lane0 + lane3 - lane2
+      double im = (double)wasm_f32x4_extract_lane(vim, 1) -
+                  wasm_f32x4_extract_lane(vim, 0) +
+                  wasm_f32x4_extract_lane(vim, 3) -
+                  wasm_f32x4_extract_lane(vim, 2);
+      double length = sqrt(re * re + im * im),
+             coherence = length / fmax(1e-24, sqrt(pj * ph));
+      // Compare against the nearest same-carrier pilots on this side.
+      // Stop at a channel change instead of averaging across a fade.
+      if (lag == 4)
+        near = coherence;
+      if (coherence < .45 || (lag > 8 && (coherence < .60 || coherence < near - .08)))
+        break;
+      double w = coherence * (lag == 4 ? 1 : .6);
+      weight += w;
+      float fr = (float)(re * w / length), fi = (float)(im * w / length);
+      v128_t vfr = wasm_f32x4_splat(fr), vfi = wasm_f32x4_make(-fi, fi, -fi, fi);
+      for (int p = 0; p < 72; p += 4) {
+        v128_t b = wasm_v128_load(eh + p);
+        v128_t bs = wasm_i32x4_shuffle(b, b, 1, 0, 3, 2);
+        v128_t prod = wasm_f32x4_add(wasm_f32x4_mul(b, vfr),
+                                     wasm_f32x4_mul(bs, vfi));
+        wasm_v128_store(f + p, wasm_f32x4_add(wasm_v128_load(f + p), prod));
+      }
     }
   }
   float invW = (float)(1.0 / weight);
@@ -164,9 +175,9 @@ void *equalize(int offset, int phase, int decode) {
     }
   } else {
     float filt[72];
-    for (int j = 0; j < job.symbols + 8; j++) {
+    for (int j = 0; j < job.symbols + MAX_LAG; j++) {
       if (j < job.symbols) {
-        int slot = j % 17;
+        int slot = j % RING_SIZE;
         double pos = basePos + j * symStride;
         int start = nearest(pos);
         double ph = -TAU * s.cfo * start / RATE;
@@ -186,10 +197,10 @@ void *equalize(int offset, int phase, int decode) {
         }
         ringPwr[slot] = pwr;
       }
-      int sIdx = j - 8;
+      int sIdx = j - MAX_LAG;
       if (sIdx >= 0 && sIdx < job.symbols) {
         smooth_symbol(sIdx, filt, &totalPower);
-        int slot = sIdx % 17;
+        int slot = sIdx % RING_SIZE;
         equalize_symbol(ringR[slot], ringQ[slot], sIdx, eqPhase, filt, pilot,
                         mask, plotStride, carriers, job.normalized, job.points,
                         &energy, &rawCount, &count, &pointCount, &error);

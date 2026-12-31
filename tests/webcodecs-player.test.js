@@ -34,6 +34,7 @@ function createHarness(playerOptions = {}, audioLocked = false) {
   let intervalCallback = null;
   let documentHidden = false;
   const visibilityListeners = [];
+  const fullscreenListeners = new Set();
   const selectedAudioPids = [];
 
   class FakeTsDemuxer {
@@ -238,9 +239,11 @@ function createHarness(playerOptions = {}, audioLocked = false) {
         return documentHidden;
       },
       addEventListener(type, cb) {
+        if (type === 'fullscreenchange') fullscreenListeners.add(cb);
         if (type === 'visibilitychange') visibilityListeners.push(cb);
       },
       removeEventListener(type, cb) {
+        if (type === 'fullscreenchange') fullscreenListeners.delete(cb);
         const idx = visibilityListeners.indexOf(cb);
         if (idx >= 0) visibilityListeners.splice(idx, 1);
       },
@@ -310,6 +313,9 @@ function createHarness(playerOptions = {}, audioLocked = false) {
     unlockAudio() {
       audioLocked = false;
       return handle.resumeAudio();
+    },
+    fullscreenChange() {
+      for (const cb of fullscreenListeners) cb();
     },
     setHidden(hidden) {
       documentHidden = hidden;
@@ -699,6 +705,32 @@ test('unlocking audio discards stale AAC without rewinding the video clock', asy
   h.handle.dispose();
 });
 
+test('live audio recovers when every AAC frame trails the fallback video clock', () => {
+  const h = createHarness();
+  sendPicture(h, 1_000_000);
+  sendAudio(h, 1_000_000);
+  outputAudio(h.audioDecoders[0], 0);
+  // The output runs dry during the transition but the context stays running.
+  h.audioContext.currentTime += 2;
+  h.fullscreenChange();
+  sendPicture(h, 3_000_000);
+  h.tickRaf(2000);
+  for (let i = 0; i < 5; i++) {
+    sendPicture(h, 3_200_000 + i * 200_000);
+    h.tickRaf(200);
+    sendAudio(h, 2_200_000 + i * 200_000);
+  }
+  const decoder = h.audioDecoders.at(-1);
+  assert.ok(decoder.chunks.at(-1).timestamp >= 2_600_000);
+  // A render tick may occur between decode and PCM delivery.
+  sendPicture(h, 4_200_000);
+  h.tickRaf(20);
+  outputAudio(decoder, decoder.chunks.length - 1);
+  assert.equal(h.scheduledAudio.length, 2);
+  assert.ok(h.scheduledAudio[1].startedAt > h.audioContext.currentTime);
+  h.handle.dispose();
+});
+
 test('an AAC timestamp gap leaves silence without advancing the clock over queued sound', () => {
   const h = createHarness();
   sendPicture(h, 1_000_000);
@@ -711,6 +743,64 @@ test('an AAC timestamp gap leaves silence without advancing the clock over queue
   assert.equal(first.stopped, false);
   assert.ok(Math.abs(second.startedAt - first.startedAt - 0.542667) < 0.00001);
   assert.equal(h.handle.getMediaTimeSec(), before);
+  h.handle.dispose();
+});
+
+test('fullscreen transitions retry interrupted audio and immediately drain queued AAC', async () => {
+  const h = createHarness();
+  sendPicture(h, 1_000_000);
+  sendAudio(h, 1_000_000);
+  outputAudio(h.audioDecoders[0], 0);
+  const ctx = h.audioContext;
+  let blocked = true;
+  let attempts = 0;
+  ctx.resume = async () => {
+    attempts++;
+    if (blocked) throw new Error('temporarily unavailable');
+    ctx.state = 'running';
+    ctx.onStateChange();
+  };
+  h.fullscreenChange();
+  assert.equal(h.scheduledAudio[0].stopped, false);
+  assert.equal(attempts, 0);
+
+  for (const state of ['interrupted', 'suspended']) {
+    blocked = true;
+    ctx.state = state;
+    ctx.onStateChange();
+    await Promise.resolve();
+    assert.equal(h.states.at(-1).audioLocked, true);
+    assert.equal(h.scheduledAudio.at(-1).stopped, true);
+    const before = attempts;
+    sendAudio(h, 1_500_000);
+    assert.equal(attempts, before);
+    blocked = false;
+    h.fullscreenChange();
+    assert.equal(attempts, before + 1);
+    assert.equal(h.states.at(-1).audioLocked, false);
+    outputAudio(h.audioDecoders.at(-1), 0);
+    assert.equal(h.scheduledAudio.at(-1).stopped, false);
+  }
+  h.handle.dispose();
+});
+
+test('fullscreen changes respect pause and visibility recovery respects mute', () => {
+  const h = createHarness();
+  sendPicture(h, 1_000_000);
+  sendAudio(h, 1_000_000);
+  h.handle.setPaused(true);
+  h.audioContext.state = 'interrupted';
+  h.audioContext.onStateChange();
+  h.fullscreenChange();
+  assert.equal(h.audioContext.state, 'interrupted');
+  h.handle.setPaused(false);
+  assert.equal(h.audioContext.state, 'running');
+  h.handle.setMuted(true);
+  h.setHidden(true);
+  h.audioContext.state = 'suspended';
+  h.setHidden(false);
+  assert.equal(h.audioContext.state, 'running');
+  assert.equal(h.audioContext.gains[0].gain.value, 0);
   h.handle.dispose();
 });
 

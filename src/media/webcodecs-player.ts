@@ -282,9 +282,14 @@ export function attachWebCodecsPlayer(
       : undefined,
   );
 
+  const recoverAudio = () => {
+    if (!disposed && !paused && !isDocumentHidden()) void audioOutput.resume();
+  };
+
   const onVisibilityChange = () => {
     if (disposed) return;
     const hidden = isDocumentHidden();
+    if (!hidden) recoverAudio();
     if (worker) {
       worker.postMessage({ type: 'hidden', hidden } satisfies MediaWorkerInbound);
     } else {
@@ -294,6 +299,7 @@ export function attachWebCodecsPlayer(
 
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', onVisibilityChange);
+    document.addEventListener('fullscreenchange', recoverAudio);
   }
 
   notifyState();
@@ -362,6 +368,7 @@ export function attachWebCodecsPlayer(
       unsubscribe();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
+        document.removeEventListener('fullscreenchange', recoverAudio);
       }
       if (backgroundTimerId !== null) {
         clearInterval(backgroundTimerId);

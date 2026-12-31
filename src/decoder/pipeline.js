@@ -90,8 +90,8 @@ export function runDecoder(decoder, bytes, options, report = () => {}) {
     live || decode,
     decode,
   );
-  const [status, x, y] = ints(front, 3);
-  const [clippedPercent] = doubles(status, 1);
+  const [status, x, y, spectrumFrames] = ints(front, 4);
+  const [clippedPercent, , spectrumFrameCount] = doubles(status, 3);
   const [sync, folded] = ints(syncResult, 2);
   const [quality, raw, points] = ints(eq, 3);
   const [timing, clockPpm, cpCorrelation, guard, fractionalCfoHz, ...scores] = doubles(sync, 9);
@@ -129,7 +129,13 @@ export function runDecoder(decoder, bytes, options, report = () => {}) {
   const result = {
     metrics,
     timings,
-    spectrum: { x: plot(x, 4096), y: plot(y, 4096) },
+    spectrum: {
+      x: plot(x, 4096),
+      y: plot(y, 4096),
+      frames: plot(spectrumFrames, spectrumFrameCount * 1024),
+      frameCount: spectrumFrameCount,
+      frameBins: 1024,
+    },
     correlation: plot(folded, FFT_SIZE + guard),
     raw: plot(raw, 2 * rawCount),
     points: plot(points, 2 * pointCount),

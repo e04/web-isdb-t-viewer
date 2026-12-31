@@ -35,7 +35,6 @@ export class AudioOutput {
   private audioChannelMode: AudioChannelMode;
   private isDualMono = false;
   private audioLocked = false;
-  private triedAutoResume = false;
 
   private audioContext: AudioContext | null = null;
   private gainNode: GainNode | null = null;
@@ -185,35 +184,30 @@ export class AudioOutput {
 
       this.initWorklet(this.audioContext);
 
-      this.audioContext.addEventListener('statechange', () => {
-        if (this.disposed || !this.audioContext) return;
-        const locked = this.audioContext.state === 'suspended';
-        if (locked && this.audioClockOffset !== null) {
-          this.stopScheduled();
-          this.callbacks.onClockSuspended?.();
-        }
-        if (locked !== this.audioLocked) {
-          this.audioLocked = locked;
-          this.callbacks.onAudioLockedChange?.(locked);
-        }
-      });
-    }
-    if (this.audioContext.state === 'suspended') {
-      if (!this.triedAutoResume) {
-        this.triedAutoResume = true;
-        void this.audioContext.resume().catch(() => {
-          if (!this.disposed && !this.audioLocked) {
-            this.audioLocked = true;
-            this.callbacks.onAudioLockedChange?.(true);
-          }
-        });
-      }
-      if (!this.audioLocked) {
-        this.audioLocked = true;
-        this.callbacks.onAudioLockedChange?.(true);
-      }
+      this.audioContext.addEventListener('statechange', () => this.syncContextState());
+      this.syncContextState();
     }
     return this.audioContext;
+  }
+
+  private syncContextState(): void {
+    const ctx = this.audioContext;
+    if (!ctx || this.disposed || ctx.state === 'closed') return;
+    // Some browsers also report "interrupted" during a system interruption.
+    const locked = ctx.state !== 'running';
+    if (locked === this.audioLocked) return;
+    this.audioLocked = locked;
+    if (locked && this.audioClockOffset !== null) {
+      this.stopScheduled();
+      this.callbacks.onClockSuspended?.();
+    }
+    this.callbacks.onAudioLockedChange?.(locked);
+    if (!locked) {
+      this.callbacks.onDrainNeeded?.();
+    } else if (!this.paused) {
+      // Try once per interruption, never on every incoming AAC frame.
+      void this.resume();
+    }
   }
 
   private getEffectiveMode(): 'main' | 'sub' | 'stereo' {
@@ -248,18 +242,14 @@ export class AudioOutput {
   setPaused(paused: boolean): void {
     if (this.disposed) return;
     this.paused = paused;
-    if (!paused && this.audioContext?.state === 'suspended') {
-      void this.audioContext.resume().catch(() => {});
-    }
+    if (!paused) void this.resume();
     this.updateGain();
   }
 
   setMuted(muted: boolean): void {
     if (this.disposed) return;
     this.muted = muted;
-    if (!muted && this.audioContext?.state === 'suspended') {
-      void this.audioContext.resume().catch(() => {});
-    }
+    if (!muted) void this.resume();
     this.updateGain();
   }
 
@@ -283,13 +273,14 @@ export class AudioOutput {
   }
 
   async resume(): Promise<void> {
-    if (this.disposed) return;
-    const ctx = this.ensureContext();
-    if (ctx && ctx.state === 'suspended') {
+    const ctx = this.audioContext;
+    if (!ctx || this.disposed || ctx.state === 'running' || ctx.state === 'closed') return;
+    try {
       await ctx.resume();
-      this.audioLocked = false;
-      this.callbacks.onAudioLockedChange?.(false);
+    } catch {
+      // Keep the Enable audio control available if a user gesture is required.
     }
+    this.syncContextState();
   }
 
   stopScheduled(): void {

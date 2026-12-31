@@ -13,6 +13,7 @@ const TARGET_AUDIO_LEAD_SEC = 0.12;
 const AUDIO_SCHEDULE_AHEAD_SEC = 1.5;
 const MAX_LIVE_LATENCY_US = 3_500_000;
 const LIVE_CATCHUP_TARGET_US = 1_500_000;
+const AUDIO_CATCHUP_TIMEOUT_MS = 500;
 const MAX_INFLIGHT_VIDEO = 8;
 const MAX_INFLIGHT_AUDIO = 8;
 const MAX_VIDEO_FRAMES = 24;
@@ -87,6 +88,7 @@ export class MediaEngine {
   private readonly encodedAudioQueue: AudioAccessUnit[] = [];
 
   private fallbackClockOffset: number | null = null;
+  private audioCatchupDeadlineMs: number | null = null;
 
   constructor(
     canvas: RenderCanvas,
@@ -258,6 +260,7 @@ export class MediaEngine {
     if (this.disposed || !this.started || this.encodedAudioQueue.length === 0) return;
     this.callbacks.onEnsureAudio();
     const clock = this.callbacks.getAudioClock();
+    if (!clock.running || clock.mediaTimeUs !== null) this.audioCatchupDeadlineMs = null;
     if (!clock.running) {
       while (this.encodedAudioQueue.length > MAX_ENCODED_AUDIO_UNITS / 2) {
         this.encodedAudioQueue.shift();
@@ -265,8 +268,13 @@ export class MediaEngine {
       return;
     }
 
-    const videoTime = this.fallbackTimeSec();
-    if (videoTime !== null && clock.mediaTimeUs === null) {
+    const videoTime = this.audioAlignmentTimeSec();
+    if (
+      videoTime !== null &&
+      clock.mediaTimeUs === null &&
+      this.encodedAudioQueue[0].timestampUs < videoTime * 1_000_000
+    ) {
+      this.audioCatchupDeadlineMs ??= performance.now() + AUDIO_CATCHUP_TIMEOUT_MS;
       while (
         this.encodedAudioQueue.length &&
         this.encodedAudioQueue[0].timestampUs < videoTime * 1_000_000
@@ -283,7 +291,12 @@ export class MediaEngine {
     }
   }
 
-  private fallbackTimeSec(): number | null {
+  private audioAlignmentTimeSec(): number | null {
+    // After an underrun live AAC can permanently trail the video-only clock.
+    // Bound catch-up at both decode and PCM delivery, then let audio set the clock.
+    if (this.audioCatchupDeadlineMs !== null && performance.now() >= this.audioCatchupDeadlineMs) {
+      return null;
+    }
     return this.fallbackClockOffset === null
       ? null
       : performance.now() / 1000 - this.fallbackClockOffset;
@@ -293,6 +306,7 @@ export class MediaEngine {
     const clock = this.callbacks.getAudioClock();
     if (clock.mediaTimeUs !== null) {
       this.fallbackClockOffset = null;
+      this.audioCatchupDeadlineMs = null;
       return clock.mediaTimeUs;
     }
 
@@ -387,7 +401,7 @@ export class MediaEngine {
           sampleRate,
           timestampUs: audioData.timestamp,
         },
-        this.fallbackTimeSec(),
+        this.audioAlignmentTimeSec(),
       );
     } finally {
       audioData.close();
@@ -589,6 +603,7 @@ export class MediaEngine {
     this.clearVideoFrames();
     this.waitingForKeyframe = true;
     this.fallbackClockOffset = null;
+    this.audioCatchupDeadlineMs = null;
 
     while (
       this.encodedAudioQueue.length > 0 &&

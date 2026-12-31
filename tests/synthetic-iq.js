@@ -149,3 +149,30 @@ export function syntheticIQ(
   }
   return iq;
 }
+
+// Fixed noise floor with an optional rotating echo delayed by 16 input samples.
+export function noisyIQ(iq, amplitude, seed, echo = 0, doppler = 0) {
+  const random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const quantize = (x) =>
+    Math.min(255, Math.max(0, Math.round(127.5 + amplitude * x + 30 * (random() + random() - 1))));
+  const out = new Uint8Array(iq.length);
+  for (let k = 0; k < iq.length; k += 2) {
+    let i = iq[k] - 127.5,
+      q = iq[k + 1] - 127.5;
+    if (echo && k >= 32) {
+      const phase = (TAU * doppler * (k / 2)) / SAMPLE_RATE;
+      const c = echo * Math.cos(phase),
+        s = echo * Math.sin(phase);
+      const x = iq[k - 32] - 127.5,
+        y = iq[k - 31] - 127.5;
+      i += c * x - s * y;
+      q += s * x + c * y;
+    }
+    out[k] = quantize(i);
+    out[k + 1] = quantize(q);
+  }
+  return out;
+}

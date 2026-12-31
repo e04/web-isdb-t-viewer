@@ -148,14 +148,6 @@ export function VideoPlayer({
     setCaptionEnabled((prev) => !prev);
   }, []);
 
-  const togglePause = useCallback(() => {
-    handleRef.current?.setPaused(!playerState.paused);
-  }, [playerState.paused]);
-
-  const toggleMute = useCallback(() => {
-    handleRef.current?.setMuted(!playerState.muted);
-  }, [playerState.muted]);
-
   const handleVolumeChange = useCallback((value: number) => {
     handleRef.current?.setVolume(value);
   }, []);
@@ -200,12 +192,14 @@ export function VideoPlayer({
   const handleFullscreen = useCallback(() => {
     const el = containerRef.current;
     if (!el) return;
+    // Use the click before requestFullscreen consumes user activation.
+    if (playerState.audioLocked && !playerState.paused) handleResumeAudio();
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
     } else {
       void el.requestFullscreen?.().catch(() => {});
     }
-  }, []);
+  }, [handleResumeAudio, playerState.audioLocked, playerState.paused]);
 
   return (
     <Paper withBorder style={{ overflow: 'hidden' }}>
@@ -253,12 +247,6 @@ export function VideoPlayer({
       {supported && stream && (
         <Group justify="space-between" align="center" px="sm" py="xs" gap="sm" wrap="wrap">
           <Group gap="xs" align="center">
-            <Button size="xs" variant="default" onClick={togglePause}>
-              {playerState.paused ? 'Play' : 'Pause'}
-            </Button>
-            <Button size="xs" w={80} variant="default" onClick={toggleMute}>
-              {playerState.muted ? 'Unmute' : 'Mute'}
-            </Button>
             <Slider
               w={72}
               size="xs"
