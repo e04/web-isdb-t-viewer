@@ -63,12 +63,12 @@ export default function RTL2832U(conn, ppm, opt_gain) {
    * Initialize the demodulator.
    */
   async function open() {
+    await com.iface.claim();
     await com.writeEach([
       [CMD.REG, BLOCK.USB, REG.SYSCTL, 0x09, 1],
       [CMD.REG, BLOCK.USB, REG.EPA_MAXPKT, 0x0200, 2],
       [CMD.REG, BLOCK.USB, REG.EPA_CTL, 0x0210, 2],
     ]);
-    await com.iface.claim();
     await com.writeEach([
       [CMD.REG, BLOCK.SYS, REG.DEMOD_CTL_1, 0x22, 1],
       [CMD.REG, BLOCK.SYS, REG.DEMOD_CTL, 0xe8, 1],
@@ -116,29 +116,34 @@ export default function RTL2832U(conn, ppm, opt_gain) {
     var applyPpm = (freq) => Math.floor(freq * (1 + ppm / 1000000));
     var rtlXtalFreq = applyPpm(XTAL_FREQ);
     await com.i2c.open();
-    var chip = await R820T.probe(com);
-    if (!chip) {
-      throw new Error(
-        'Sorry, your USB dongle has an unsupported tuner chip. ' +
-          'Only the R820T/R820T2/R860 and R828D (RTL-SDR Blog V4) chips are supported.',
-      );
+    try {
+      var chip = await R820T.probe(com);
+      if (!chip) {
+        throw new Error(
+          'Sorry, your USB dongle has an unsupported tuner chip. ' +
+            'Only the R820T/R820T2/R860 and R828D (RTL-SDR Blog V4) chips are supported.',
+        );
+      }
+      var blogV4 =
+        chip === 'R828D' &&
+        conn.manufacturerName === 'RTLSDRBlog' &&
+        conn.productName === 'Blog V4';
+      var tunerXtalFreq = chip === 'R828D' && !blogV4 ? applyPpm(R828D_XTAL_FREQ) : rtlXtalFreq;
+      tuner = new R820T(com, tunerXtalFreq, { chip, blogV4 });
+      var multiplier = -1 * Math.floor((IF_FREQ * (1 << 22)) / rtlXtalFreq);
+      await com.writeEach([
+        [CMD.DEMODREG, 1, 0xb1, 0x1a, 1],
+        [CMD.DEMODREG, 0, 0x08, 0x4d, 1],
+        [CMD.DEMODREG, 1, 0x19, (multiplier >> 16) & 0x3f, 1],
+        [CMD.DEMODREG, 1, 0x1a, (multiplier >> 8) & 0xff, 1],
+        [CMD.DEMODREG, 1, 0x1b, multiplier & 0xff, 1],
+        [CMD.DEMODREG, 1, 0x15, 0x01, 1],
+      ]);
+      await tuner.init();
+      await setGain(opt_gain);
+    } finally {
+      await com.i2c.close().catch(() => {});
     }
-    var blogV4 =
-      chip === 'R828D' && conn.manufacturerName === 'RTLSDRBlog' && conn.productName === 'Blog V4';
-    var tunerXtalFreq = chip === 'R828D' && !blogV4 ? applyPpm(R828D_XTAL_FREQ) : rtlXtalFreq;
-    tuner = new R820T(com, tunerXtalFreq, { chip, blogV4 });
-    var multiplier = -1 * Math.floor((IF_FREQ * (1 << 22)) / rtlXtalFreq);
-    await com.writeEach([
-      [CMD.DEMODREG, 1, 0xb1, 0x1a, 1],
-      [CMD.DEMODREG, 0, 0x08, 0x4d, 1],
-      [CMD.DEMODREG, 1, 0x19, (multiplier >> 16) & 0x3f, 1],
-      [CMD.DEMODREG, 1, 0x1a, (multiplier >> 8) & 0xff, 1],
-      [CMD.DEMODREG, 1, 0x1b, multiplier & 0xff, 1],
-      [CMD.DEMODREG, 1, 0x15, 0x01, 1],
-    ]);
-    await tuner.init();
-    await setGain(opt_gain);
-    await com.i2c.close();
   }
 
   /**

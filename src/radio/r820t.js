@@ -211,29 +211,32 @@ export default function R820T(com, xtalFreq, opt_variant) {
   }
 
   /**
+   * Empirical gain steps (in tenths of a dB) from librtlsdr's tuner_r82xx.c.
+   */
+  var LNA_GAIN_STEPS = [0, 9, 13, 40, 38, 13, 31, 22, 26, 31, 26, 14, 19, 5, 35, 13];
+  var MIXER_GAIN_STEPS = [0, 5, 10, 10, 19, 9, 10, 25, 17, 10, 8, 16, 13, 6, 3, -8];
+
+  /**
    * Sets the tuner's manual gain.
    * @param {number} gain The tuner's gain, in dB.
    */
   async function setManualGain(gain) {
-    var step = 0;
-    if (gain <= 15) {
-      step = Math.round(1.36 + gain * (1.1118 + gain * (-0.0786 + gain * 0.0027)));
-    } else {
-      step = Math.round(1.2068 + gain * (0.6875 + gain * (-0.01011 + gain * 0.0001587)));
+    var target = Math.round(gain * 10);
+    var totalGain = 0;
+    var lnaIndex = 0;
+    var mixIndex = 0;
+    for (var i = 0; i < 15; ++i) {
+      if (totalGain >= target) break;
+      totalGain += LNA_GAIN_STEPS[++lnaIndex];
+      if (totalGain >= target || i === 14) break;
+      totalGain += MIXER_GAIN_STEPS[++mixIndex];
     }
-    if (step < 0) {
-      step = 0;
-    } else if (step > 30) {
-      step = 30;
-    }
-    var lnaValue = Math.floor(step / 2);
-    var mixerValue = Math.max(0, Math.floor((step - 1) / 2));
     await writeEach([
       [0x05, 0x10, 0x10],
       [0x07, 0x00, 0x10],
       [0x0c, 0x08, 0x9f],
-      [0x05, lnaValue, 0x0f],
-      [0x07, mixerValue, 0x0f],
+      [0x05, lnaIndex, 0x0f],
+      [0x07, mixIndex, 0x0f],
     ]);
   }
 
@@ -350,7 +353,8 @@ export default function R820T(com, xtalFreq, opt_variant) {
     }
     if (firstTry) {
       if (blogV4) {
-        await writeRegMask(0x12, 0x06, 0xff);
+        // Preserve bit 3 (PW_SDM / integer-N flag) set during setPll.
+        await writeRegMask(0x12, 0x06, 0xf7);
       } else {
         await writeRegMask(0x12, 0x60, 0xe0);
       }

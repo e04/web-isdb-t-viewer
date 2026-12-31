@@ -31,7 +31,17 @@ Object.defineProperties(USB.prototype, {
 });
 
 USB.prototype.open = async function () {
-  await this._device.open();
+  try {
+    await this._device.open();
+  } catch (error) {
+    if (error?.name === 'SecurityError' || error?.name === 'NetworkError') {
+      throw new Error(
+        `Could not open RTL-SDR (${error.message}). On Windows, install the WinUSB driver with Zadig; on Linux, check udev permissions.`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
 };
 
 USB.prototype.selectConfiguration = async function (configuration) {
@@ -40,7 +50,17 @@ USB.prototype.selectConfiguration = async function (configuration) {
 };
 
 USB.prototype.claimInterface = async function (_interface) {
-  await this._device.claimInterface(_interface);
+  try {
+    await this._device.claimInterface(_interface);
+  } catch (error) {
+    if (error?.name === 'NetworkError' || error?.name === 'SecurityError') {
+      throw new Error(
+        `Could not claim RTL-SDR USB interface (${error.message}). Close other SDR apps, or on Linux unload/blacklist the dvb_usb_rtl28xxu kernel driver.`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
 };
 
 USB.prototype.releaseInterface = async function (_interface) {
